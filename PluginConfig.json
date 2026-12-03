@@ -2,7 +2,7 @@
   "pluginID": "c0k5p3e6tx51ijhc",
   "pluginKey": "ToScale",
   "iconPath": "assets/icon.png",
-  "desc": "Draw to scale: type the real length of a straight line and ToScale sizes it to the page scale and labels it. Change a page's scale and the drawing resizes with it.",
+  "desc": "Draw to scale: type the real length of a straight line and ToScale sizes it to the page scale and labels it. Change a page's scale and the drawing resizes with it. After installing, tap Permissions and allow all, or nothing happens.",
   "author": "pricem0595",
   "name": "ToScale",
   "versionCode": "35",

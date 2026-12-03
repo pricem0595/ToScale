@@ -8,7 +8,13 @@ Made for the Supernote Nomad.
 
 ## Install
 
-Download ToScale from **InkHub** and install it on your Supernote.
+1. Download ToScale from **InkHub** and install it on your Supernote.
+2. **Allow its permissions.** In Settings > Apps > Plugins, tap **ToScale**, tap **Permissions**
+   and allow all of them.
+
+> [!IMPORTANT]
+> Don't skip step 2. ToScale doesn't ask for its permissions when you first use it, and without
+> them nothing happens.
 
 For the measuring template (optional, see [The template](#the-template)), copy
 [`assets/template/ToScaleAxes.png`](assets/template/ToScaleAxes.png) into the `MyStyle` folder on
@@ -129,6 +135,7 @@ create a note or add a page.
 ## Known limitations
 
 - Built and tested on the Nomad only. Lengths are calibrated to the Nomad's screen.
+- ToScale doesn't ask for its permissions; allow them after installing (see [Install](#install)).
 - Only snapped straight lines can be set; shapes, curves and pen strokes can't.
 - Scales run from 1:1 to 1:50, with no custom scale.
 - Changing a page's scale takes several seconds, and undoing it takes several taps of Undo: two
