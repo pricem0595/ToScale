@@ -5,8 +5,8 @@
   "desc": "Draw to scale: type the real length of a straight line and ToScale sizes it to the page scale and labels it. Change a page's scale and the drawing resizes with it. After installing, tap Permissions and allow all, or nothing happens.",
   "author": "pricem0595",
   "name": "ToScale",
-  "versionCode": "35",
-  "versionName": "0.7.7",
+  "versionCode": "37",
+  "versionName": "0.7.9",
   "jsMainPath": "index",
   "uses-permissions": [
     "plugin.permission.FILE:READ",

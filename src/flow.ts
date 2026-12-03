@@ -15,10 +15,11 @@ import {errorText, log} from './log';
 import {convertLabels, findLineLabel, insertLabel, readDrawing, resizeKeepingText, rewriteLabel} from './labelOps';
 import {LabelKind, entryKind, labelText} from './labels';
 import {insertScaleNote, readPageScale, rewriteScaleNote} from './pageScale';
+import {NO_PERMISSION, permissionGate} from './permissions';
 import {SCALE_PRESETS, scaleText} from './settings';
 import {checkScales, clearOf, findSeg, inkPx, planAt, spotFor, stuckText} from './rescale';
 import {getSettings} from './settingsStore';
-import {store} from './store';
+import {isSheet, store} from './store';
 
 const SCREEN_HEIGHT = 1872;
 const PEN = 2;
@@ -33,6 +34,8 @@ let pending: number | null = null;
 let busy = false;
 /** Set while Enter is being applied, so the view closing doesn't count as a cancel. */
 let applying = false;
+/** Checks ToScale's file permissions; with true, asks for missing ones (permissions.ts). */
+const ensurePermissions = permissionGate(PluginManager, log);
 
 export function onPenUp(msg: unknown) {
   if (busy || !getSettings().autoPrompt || !Array.isArray(msg)) {
@@ -82,7 +85,10 @@ function startPrompt() {
   const num = pending as number;
   pending = null;
   busy = true;
-  prompt(num)
+  // Without FILE:READ the line can't be read. Only check: a request made with no view open shows
+  // no dialog and waits (0.7.8), so the settings button is where ToScale asks.
+  ensurePermissions(false)
+    .then(allowed => (allowed ? prompt(num) : false))
     .then(shown => {
       if (!shown) {
         finish();
@@ -276,6 +282,10 @@ export async function setLengthFromLasso() {
   downY = null;
   liftY = null;
   try {
+    if (!(await ensurePermissions(true))) {
+      store.set({mode: 'message', message: NO_PERMISSION});
+      return;
+    }
     const list: any[] = ok(await PluginCommAPI.getLassoElements()) || [];
     const lines = list.filter(isStraightLine).map(el => el.numInPage);
     log('lasso.setLength', {count: list.length, types: list.map(el => el && el.type), lines});
@@ -307,6 +317,12 @@ export async function setLengthFromLasso() {
  */
 export async function openSettings() {
   store.set({mode: 'settings', sheet: 'loading', error: null});
+  // The units and defaults work without permissions (the settings file is ToScale's own); the
+  // page part needs them.
+  if (!(await ensurePermissions(true))) {
+    store.set({sheet: 'denied'});
+    return;
+  }
   const path = ok(await PluginCommAPI.getCurrentFilePath());
   const page = ok(await PluginCommAPI.getCurrentPageNum());
   if (typeof path !== 'string' || typeof page !== 'number') {
@@ -343,7 +359,7 @@ export async function openSettings() {
       }
     }
     const now = store.get().sheet;
-    if (now && now !== 'loading' && now.path === path && now.page === page) {
+    if (isSheet(now) && now.path === path && now.page === page) {
       store.set({sheet: {...now, checks, stuck}});
     }
     const widths = [...new Set(d.marks.map(s => s.w))];
@@ -363,7 +379,7 @@ export async function openSettings() {
  */
 export async function changePageScale(newN: number) {
   const sheet = store.get().sheet;
-  if (!sheet || sheet === 'loading' || busy) {
+  if (!isSheet(sheet) || busy) {
     return;
   }
   const oldN = sheet.scaleN ?? getSettings().defaultScaleN;
@@ -441,7 +457,7 @@ export async function changePageScale(newN: number) {
  */
 export async function convertPageLabels(to: LabelKind) {
   const sheet = store.get().sheet;
-  if (!sheet || sheet === 'loading' || busy) {
+  if (!isSheet(sheet) || busy) {
     return;
   }
   busy = true;

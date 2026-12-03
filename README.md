@@ -13,8 +13,9 @@ Made for the Supernote Nomad.
    and allow all of them.
 
 > [!IMPORTANT]
-> Don't skip step 2. ToScale doesn't ask for its permissions when you first use it, and without
-> them nothing happens.
+> Don't skip step 2. Until ToScale has its permissions, drawing a line does nothing. If you
+> skipped it, open ToScale's settings in a note (see [Settings](#settings)): ToScale asks for
+> them there. Choose **Always allow**; "Allow this time only" lasts only until ToScale closes.
 
 For the measuring template (optional, see [The template](#the-template)), copy
 [`assets/template/ToScaleAxes.png`](assets/template/ToScaleAxes.png) into the `MyStyle` folder on
@@ -76,7 +77,8 @@ default scale. Everything on that page is measured at that scale from then on.
 
 ## Settings
 
-Open a note's toolbar **Plugins** menu and tap **ToScale**.
+Open a note's toolbar **Plugins** menu and tap **ToScale**. If ToScale doesn't have its
+permissions yet, it asks for them first.
 
 ### Scale for this page
 
@@ -135,7 +137,8 @@ create a note or add a page.
 ## Known limitations
 
 - Built and tested on the Nomad only. Lengths are calibrated to the Nomad's screen.
-- ToScale doesn't ask for its permissions; allow them after installing (see [Install](#install)).
+- ToScale asks for its permissions when you open its settings, not when you draw a line. Allow
+  them after installing (see [Install](#install)).
 - Only snapped straight lines can be set; shapes, curves and pen strokes can't.
 - Scales run from 1:1 to 1:50, with no custom scale.
 - Changing a page's scale takes several seconds, and undoing it takes several taps of Undo: two

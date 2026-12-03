@@ -20,6 +20,10 @@ export type Sheet = {
   stuck: string | null;
 };
 
+/** A page that has been read, as opposed to loading, denied or none. */
+export const isSheet = (s: ViewState['sheet']): s is Sheet =>
+  typeof s === 'object' && s !== null;
+
 export type Mode = 'idle' | 'prompt' | 'message' | 'settings';
 
 export type ViewState = {
@@ -35,8 +39,11 @@ export type ViewState = {
   side: CardSide;
   error: string | null;
   message: string;
-  /** The page the settings card is for: 'loading' while it's read, null if there's none. */
-  sheet: Sheet | 'loading' | null;
+  /**
+   * The page the settings card is for: 'loading' while it's read, 'denied' if ToScale's permissions
+   * were refused, null if there's no page.
+   */
+  sheet: Sheet | 'loading' | 'denied' | null;
 };
 
 let state: ViewState = {

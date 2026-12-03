@@ -16,7 +16,8 @@ import type {LabelKind} from './src/labels';
 import {EMPTY_ENTRY, KEY_BACK, KEY_FT, entryText, pressKey} from './src/keypad';
 import {SCALE_PRESETS, Settings, scaleText} from './src/settings';
 import {settingsStore, updateSettings} from './src/settingsStore';
-import {store} from './src/store';
+import {NO_PERMISSION} from './src/permissions';
+import {isSheet, store} from './src/store';
 
 // The prompt card at 75% of 0.6.1's size (Matt, 2026-12-02): keys about 5 mm tall on the Nomad.
 const KEY_W = 72;
@@ -133,7 +134,7 @@ function SettingsCard() {
 
   const def = settings.defaultScaleN;
   // A page without a scale note is at the default; the grid stays the same size while it loads.
-  const ready = sheet !== null && sheet !== 'loading';
+  const ready = isSheet(sheet);
   const page = ready ? sheet.scaleN ?? def : null;
   // A scale is offered only if the page can take it (Matt, 2026-12-02), worked out from the
   // drawing when the card opens (rescale.checkScale).
@@ -142,15 +143,17 @@ function SettingsCard() {
   const pageCaption =
     sheet === 'loading'
       ? 'Reading the page…'
-      : sheet === null
-        ? 'Open a note page to set its scale.'
-        : !checks
-          ? 'Checking which scales this page can take…'
-          : sheet.stuck !== null
-            ? `A line runs through the text "${sheet.stuck}", so it can't be lifted off to resize the page. ` +
-              'Move one of them clear to change the scale.'
-            : 'Greyed-out scales would run the drawing off the page, or put text on a line or another label. ' +
-              'Picking one resizes the drawing; text keeps its size, and Undo steps back through it.';
+      : sheet === 'denied'
+        ? NO_PERMISSION
+        : sheet === null
+          ? 'Open a note page to set its scale.'
+          : !checks
+            ? 'Checking which scales this page can take…'
+            : sheet.stuck !== null
+              ? `A line runs through the text "${sheet.stuck}", so it can't be lifted off to resize the page. ` +
+                'Move one of them clear to change the scale.'
+              : 'Greyed-out scales would run the drawing off the page, or put text on a line or another label. ' +
+                'Picking one resizes the drawing; text keeps its size, and Undo steps back through it.';
 
   // Every step is an editor edit, so Undo works and no warning is needed (0.6.2).
   const rescale = (n: number) => {
