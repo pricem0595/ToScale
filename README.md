@@ -1,0 +1,137 @@
+# ToScale
+
+A Supernote plugin for drawing to scale. Draw a straight line, type the real-world length it
+stands for, and ToScale resizes the line to that length at the page's scale and writes the
+dimension beside it. Change a page's scale later and the whole drawing resizes with it.
+
+Made for the Supernote Nomad.
+
+## Install
+
+Download ToScale from **InkHub** and install it on your Supernote.
+
+For the measuring template (optional, see [The template](#the-template)), copy
+[`assets/template/ToScaleAxes.png`](assets/template/ToScaleAxes.png) into the `MyStyle` folder on
+your Supernote.
+
+## Your first line
+
+1. Open a note and draw a straight line, holding the pen at the end so it snaps straight.
+2. A keypad appears next to the line. The small line under the display shows how long the line
+   is now at the page's scale, for example `now 4 ft 2 in · 1:50`.
+3. Type the length the line should be and tap **Set**.
+
+The line keeps its start point and direction and is stretched or shortened to the new length.
+A label such as `12ft 6in` is written beside it.
+
+To leave the line as you drew it, tap **✕** or anywhere outside the keypad.
+
+### Typing a length
+
+- **Feet and inches:** type the feet, tap **ft**, then type the inches. `10` **ft** `6.5` gives
+  10 ft 6.5 in. A number without **ft** is inches: `126` is 126 in.
+- **Millimetres:** just type the number. There is no **ft** key in mm.
+- Decimals are fine; fractions aren't. **⌫** deletes the last digit, and right after **ft** it
+  takes the **ft** back off.
+
+### Labels
+
+The label keeps the kind of unit you typed, tidied up:
+
+| You type | Label |
+| --- | --- |
+| `24` | `24in` (inches stay inches, never `2ft`) |
+| `1` **ft** `34` | `3ft 10in` (feet and inches are normalised) |
+| `34` in mm | `34mm` |
+
+Values are rounded to two decimal places.
+
+ToScale puts the label beside the middle of the line: to the left of an upright line, above a
+flat one. If something is already there it tries the other side, then further along the line,
+then a little further out, so labels stay clear of other lines, pen strokes and labels.
+
+You can drag a label somewhere else by hand. As long as it stays close to its line, ToScale still
+knows which line it belongs to.
+
+## Resize a line that's already drawn
+
+1. Lasso the line, just that one line.
+2. In the lasso toolbar, open the **⋯** menu and tap **Set length**.
+3. Type the new length and tap **Set**.
+
+The line is resized and its label is rewritten. This also works with the automatic keypad turned
+off, and on lines you drew without ToScale.
+
+## Page scale
+
+Every page has its own scale, from 1:1 (full size) to 1:50. The first time you set a line on a
+page, ToScale writes the page's scale in the bottom bar, for example `SCALE 1:20`, using your
+default scale. Everything on that page is measured at that scale from then on.
+
+## Settings
+
+Open a note's toolbar **Plugins** menu and tap **ToScale**.
+
+### Scale for this page
+
+Tap a scale to change the page to it. The whole drawing (everything above the bottom bar) is
+resized to match:
+
+- Going from 1:20 to 1:10 doubles the drawing; going from 1:20 to 1:50 shrinks it to 40%.
+- Lines and shapes keep their real-world lengths, so every label stays true.
+- Text keeps its size. Labels go back beside their lines, clear of the ink.
+- The drawing resizes about the template's corner (bottom left), so positions keep their
+  readings on the template's axes.
+
+A scale is greyed out when the page can't take it, and the caption says why:
+
+- the drawing would run off the page or under the toolbar,
+- a line would become too short to draw,
+- a label would have nowhere clear to go, or
+- ink covers a piece of text completely, so it can't be lifted off while the drawing resizes.
+  Move one of them apart and reopen the settings.
+
+Undo reverses a change of scale one step at a time (see [Known limitations](#known-limitations)).
+
+### Default scale, for new pages
+
+The scale a page gets when you set its first line. It starts at 1:50.
+
+### Units
+
+**ft + in** or **mm**: what you type on the keypad. Labels you've already written keep their
+units.
+
+### Prompt after a snapped line
+
+**On** shows the keypad every time you snap a straight line. **Off** leaves your lines alone; use
+the lasso's **Set length** when you want one.
+
+### Convert labels to
+
+Rewrites every ToScale label on the page as **in**, **ft + in** or **mm**, for example `24in` to
+`2ft` or `609.6mm`. The lines don't change. Undo reverses one label at a time.
+
+## The template
+
+`ToScaleAxes.png` is a custom note template with an origin in the bottom-left corner and two
+axes that measure to scale:
+
+- The **X axis** has a numbered tick every 25.4 mm on paper, with a minor tick every 5.08 mm.
+- The **Y axis** has a numbered tick every 1 in on paper, with a minor tick every quarter inch.
+
+At 1:N each numbered tick is N inches (25.4 × N mm). At 1:20, for example, a line from 0 to 3 on
+the Y axis is 60 in (5 ft).
+
+To use it, copy it to `MyStyle` (see [Install](#install)) and pick it as the template when you
+create a note or add a page.
+
+## Known limitations
+
+- Built and tested on the Nomad only. Lengths are calibrated to the Nomad's screen.
+- Only snapped straight lines can be set; shapes, curves and pen strokes can't.
+- Scales run from 1:1 to 1:50, with no custom scale.
+- Changing a page's scale takes several seconds, and undoing it takes several taps of Undo: two
+  for each text box on the page (lifted off, put back), one for the resize and one for the scale
+  note.
+- Line weights grow and shrink with the drawing.

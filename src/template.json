@@ -1,0 +1,12 @@
+{
+  "name": "ToScaleAxes",
+  "pageWidthPx": 1404,
+  "pageHeightPx": 1872,
+  "pageWidthMm": 118.872,
+  "originX": 40,
+  "originY": 1745,
+  "xTickMm": 25.4,
+  "xMinorPerTick": 5,
+  "yTickIn": 1,
+  "yMinorPerTick": 4
+}
