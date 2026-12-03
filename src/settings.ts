@@ -1,5 +1,5 @@
 /**
- * Settings: pure functions only, so Jest can test them. Reading and writing the file is in
+ * Settings: pure functions only. Reading and writing the file is in
  * settingsStore.ts.
  *
  * Scales belong to pages (Matt, 2026-12-02) and live on the page itself, as a scale note in the

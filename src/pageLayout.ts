@@ -1,5 +1,5 @@
 /**
- * The Nomad note screen, and the page's scale note. Pure, so Jest tests it.
+ * The Nomad note screen, and the page's scale note. Pure functions.
  *
  * Layout from the note's own pen-free areas (logcat `HandWriteClient rectList`, 2026-12-02): the
  * toolbar covers x ≥ 1305; the title and page-number bar covers y 1773–1872, with the title at
@@ -24,7 +24,7 @@ export const SCALE_NOTE_RECT: Rect = {left: 700, top: 1802, right: 955, bottom: 
 export const SCALE_NOTE_FONT = 30;
 
 /**
- * The origin of ToScale's page template (tools/make_template.py, from template.json): an X and a Y
+ * The origin of ToScale's page template (ToScaleAxes.png, from template.json): an X and a Y
  * axis ticked every 1 in on paper, so at 1:N a tick is N inches (25.4·N mm on X). A rescale keeps
  * this point fixed (Matt, 2026-12-02, in place of the drawing's top-left corner), so everything
  * keeps its reading on the axes. Pages without the template rescale about it too.

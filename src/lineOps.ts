@@ -1,6 +1,6 @@
 /**
  * Reading and changing a straight line on the open page. Every call here was measured on the
- * Nomad first (PLAN.md, Phase 0, P2 and P3); the comments say what each choice avoids.
+ * Nomad first; the comments say what each choice avoids.
  */
 import {PluginCommAPI, PluginFileAPI} from 'sn-plugin-lib';
 import type {Point} from './geometry';

@@ -1,6 +1,6 @@
 /**
  * A page's scale on the Nomad: reading and writing its scale note, and resizing the drawing when
- * the scale changes. Every call here was tried in the 0.3.1 probe (PLAN.md, Phase 3b): the lasso
+ * the scale changes. Every call here was tried in the 0.3.1 probe: the lasso
  * resize and the text calls keep Undo; lassoing the area above the bar leaves the note out.
  */
 import {PluginCommAPI, PluginFileAPI, PluginNoteAPI} from 'sn-plugin-lib';
@@ -72,7 +72,7 @@ export async function clearLasso() {
 }
 
 /**
- * No JS timers here: they stall while the plugin view is closed (Phase 1, and again in 0.4.4,
+ * No JS timers here: they stall while the plugin view is closed (seen early on, and again in 0.4.4,
  * where a 100 ms wait never ended and the scale change stopped halfway). Waiting is done with
  * page reads, which also check the result.
  */

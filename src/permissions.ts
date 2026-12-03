@@ -8,8 +8,7 @@
  * plugin closes, so one check at startup isn't enough. ToScale reads the note (FILE:READ: getElements, getLassoElements) and edits it
  * (FILE:WRITE). Its settings file is in the plugin's own folder, which needs neither.
  *
- * No sn-plugin-lib import: the host's calls are passed in, so Jest tests this
- * (__tests__/permissions.test.ts).
+ * No sn-plugin-lib import: the host's calls are passed in.
  */
 
 export const FILE_READ = 'plugin.permission.FILE:READ';

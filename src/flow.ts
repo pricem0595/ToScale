@@ -267,7 +267,7 @@ function finish() {
 const ok = (r: any) => (r && r.success ? r.result : undefined);
 
 /**
- * The lasso toolbar's "Set length" button (Phase 4): the same card and Set as after drawing, for a
+ * The lasso toolbar's "Set length" button: the same card and Set as after drawing, for a
  * line that's already on the page. The lasso must hold exactly one straight line; anything else
  * gets a message. The button is registered with showType 1, so the host has already opened the
  * view and blocked the pen: the card or message replaces the empty view.

@@ -12,7 +12,7 @@ import {loadSettings} from './src/settingsStore';
 
 /** Toolbar button: Plugins menu > ToScale opens the settings. */
 const SETTINGS_BUTTON = 10;
-/** Lasso toolbar button: "Set length" for a lassoed straight line (Phase 4). */
+/** Lasso toolbar button: "Set length" for a lassoed straight line. */
 const LASSO_BUTTON = 20;
 const icon = Image.resolveAssetSource(require('./assets/icon.png')).uri;
 

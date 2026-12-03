@@ -1,6 +1,6 @@
 /**
  * Which scales a page can be changed to, and where its text goes when it is. Matt, 2026-12-02:
- * the settings grey out a scale only when the page can't take it. Pure, so Jest tests it, and the
+ * the settings grey out a scale only when the page can't take it. It's pure, and the
  * same functions that predict a rescale place the text when one is done.
  *
  * A rescale (labelOps.resizeKeepingText) lifts every text box off the drawing, lassoes everything
@@ -527,7 +527,7 @@ export function clearPart(r: Rect, marks: Seg[], pad = 2): Rect | null {
 
 /**
  * The box to lasso a text box by: just inside it, or, where ink crosses it, the largest part no
- * ink reaches (Phase 5: a line through a label kept it from being lassoed alone, since the lasso
+ * ink reaches (a line through a label kept it from being lassoed alone, since the lasso
  * takes ink over text, so the page couldn't be rescaled). Null when no part is clear.
  */
 export function liftBox(r: Rect, marks: Seg[]): Rect | null {

@@ -1,6 +1,6 @@
 /**
- * ToScale length maths. Pure functions with no React Native or SDK imports, so Jest tests them
- * directly (__tests__/geometry.test.ts). Facts behind the constants: PLAN.md, Phase 0 results.
+ * ToScale length maths. Pure functions with no React Native or SDK imports. The constants were
+ * measured on the Nomad.
  */
 
 /**

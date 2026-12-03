@@ -1,5 +1,5 @@
 /**
- * What the keypad has typed, and what it means. Pure, so Jest tests it (__tests__/keypad.test.ts).
+ * What the keypad has typed, and what it means. Pure functions.
  *
  * Feet and inches (Matt, 2026-12-01): type 10, tap ft, type 6.5, tap Set → 10 ft 6.5 in. A number
  * with no ft after it is inches, so 126 + Set is 126 in. No fractions. In mm there is no ft key.

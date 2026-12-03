@@ -1,6 +1,5 @@
 /**
- * Dimension labels (Phase 5): their text, where they go, and finding them again. Pure, so Jest
- * tests it (__tests__/labels.test.ts).
+ * Dimension labels: their text, where they go, and finding them again. Pure functions.
  *
  * Decisions (Matt, 2026-12-01 and 02):
  * - The label is normalised but keeps the kind of unit typed: inches only, ft + in, or mm.

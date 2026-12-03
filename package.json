@@ -4,11 +4,9 @@
   "private": true,
   "scripts": {
     "build:plugin": "powershell -NoProfile -ExecutionPolicy Bypass -File buildPlugin.ps1",
-    "deploy": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/deploy.ps1",
     "logs": "adb logcat -s ReactNativeJS:V",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit",
-    "test": "jest"
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "react": "19.0.0",

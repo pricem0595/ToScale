@@ -1,5 +1,5 @@
 /**
- * Dimension labels on the Nomad (Phase 5): writing a line's label when its length is set, and
+ * Dimension labels on the Nomad: writing a line's label when its length is set, and
  * rewriting a page's labels after a rescale or for Convert.
  *
  * Every label change is an editor edit, so Undo keeps working: insertText for a new label, and
@@ -452,7 +452,7 @@ export type KeepTextResult = {result: ResizeResult | 'lift' | 'tiny' | 'crowded'
  * is lifted off first and put back at its own size afterwards. The lasso resize scales a text
  * box's font with it, and in 0.6.0 shrinking labels from 30 to about 18 crashed the note app.
  * Line widths scale with the drawing (Matt, 2026-12-02: setting each one back, a step per line,
- * was too much; 0.7.0 did it with modifyLassoGeometry, see PLAN.md).
+ * was too much; 0.7.0 did it with modifyLassoGeometry).
  */
 export async function resizeKeepingText(path: string, page: number, pageWidth: number, fromN: number, toN: number): Promise<KeepTextResult> {
   const t = Date.now();
