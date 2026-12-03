@@ -1,0 +1,4 @@
+# Shell scripts must keep LF endings, or bash fails on a Windows checkout with autocrlf on.
+*.sh text eol=lf
+android/gradlew text eol=lf
+*.bat text eol=crlf

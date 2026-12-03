@@ -1,4 +1,4 @@
-package com.superdim
+package com.toscale
 
 import android.app.Application
 import com.facebook.react.PackageList
