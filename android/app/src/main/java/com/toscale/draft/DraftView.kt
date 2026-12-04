@@ -313,6 +313,33 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         return best
     }
 
+    /**
+     * The length of a line whose end snapped onto another line, a line's end or a corner's line-up,
+     * and sets [lengthSnapped]. The page's lines read back from the note a pixel or so from where
+     * they were drawn: the Nomad stores inserted points stretched by about 0.1% and reads them back
+     * as whole pixels, so a wall drawn at y 1500 reads back at 1501. A wall drawn between two such
+     * walls then measured a pixel long, "18ft 0.32in" for 18ft at 1:96. So a flat or upright line
+     * within that error of a whole number of length steps is that number of steps. Diagonals keep
+     * the length they measure, 45° ones too: between corners, a 45° line is a square's diagonal,
+     * almost never a whole number of steps (14ft square: 19ft 9.59in, not 19ft 10in). So does a line
+     * further than that from a whole step.
+     */
+    private fun snappedValue(): Double {
+        lengthSnapped = false
+        val px = hypot(x1 - x0, y1 - y0)
+        val measured = toValue(px)
+        if (step <= 0 || px < 1) return measured
+        val rad = atan2(y1 - y0, x1 - x0)
+        val near = Math.round(rad / RIGHT_ANGLE) * RIGHT_ANGLE
+        if (abs(sin(rad - near)) * px > ALIGNED_PX) return measured
+        val k = Math.round(measured / step)
+        if (k <= 0) return measured
+        val tolerance = minOf(READBACK_PX + STRETCH * px, 0.4 * toPx(step))
+        if (abs(px - toPx(k * step)) > tolerance) return measured
+        lengthSnapped = true
+        return k * step
+    }
+
     /** Pixels to inches or mm at 1:[scaleN]. */
     private fun toValue(px: Double): Double {
         val mm = px / pxPerMm * scaleN
@@ -327,6 +354,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
      * off those directions, onto the nearest point of a line within reach; else along the pen's
      * direction (snapped to 45° steps when close) at a whole number of length steps. The end is a
      * whole pixel, rounded away from the start as ToScale's Set does, so 45° lines stay at 45°.
+     * A snapped end keeps its place; its length is tidied by [snappedValue].
      */
     private fun aim(rx: Double, ry: Double) {
         val x = rx.coerceIn(0.0, areaRight - 1.0)
@@ -337,10 +365,9 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         if (end != null && hypot(end[0] - x0, end[1] - y0) >= MIN_LINE_PX) {
             endSnapped = true
             angleSnapped = false
-            lengthSnapped = false
             x1 = end[0]
             y1 = end[1]
-            value = toValue(hypot(x1 - x0, y1 - y0))
+            value = snappedValue()
             return
         }
         endSnapped = false
@@ -370,14 +397,14 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                 endOnLine = true
                 x1 = x0 + roundAway(ux * c)
                 y1 = y0 + roundAway(uy * c)
-                value = toValue(hypot(x1 - x0, y1 - y0))
+                value = snappedValue()
                 return
             }
             val t = alignedLength(ux, uy, dx * ux + dy * uy)
             if (t > 0 && inside(x0 + roundAway(ux * t), y0 + roundAway(uy * t))) {
                 x1 = x0 + roundAway(ux * t)
                 y1 = y0 + roundAway(uy * t)
-                value = toValue(hypot(x1 - x0, y1 - y0))
+                value = snappedValue()
                 return
             }
             alignedTo = null
@@ -388,7 +415,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                 endOnLine = true
                 x1 = on[0]
                 y1 = on[1]
-                value = toValue(hypot(x1 - x0, y1 - y0))
+                value = snappedValue()
                 return
             }
         }
@@ -473,6 +500,21 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         /** Shorter strokes are taps, not lines. */
         private const val MIN_LINE_PX = 12.0
         private const val RING_R = 12f
+
+        /** 90°, in radians: [snappedValue] tidies flat and upright lines only. */
+        private const val RIGHT_ANGLE = Math.PI / 2
+
+        /**
+         * A snapped line whose end is this far sideways of flat or upright still counts as flat or
+         * upright: ends read back from the note can each be a pixel out.
+         */
+        private const val ALIGNED_PX = 2.0
+
+        /** The read-back error in a snapped length, in px: a pixel at either end, rounded, plus [STRETCH]. */
+        private const val READBACK_PX = 1.2
+
+        /** The insert stretch (about 0.1%, up to 0.13% across the page), as a share of the length. */
+        private const val STRETCH = 0.0015
 
         /** Round half away from zero, as geometry.ts's resizeLine does. */
         fun roundAway(v: Double): Double = Math.signum(v) * Math.round(abs(v))

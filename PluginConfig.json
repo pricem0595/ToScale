@@ -5,8 +5,8 @@
   "desc": "Draw to scale: Draft mode draws lines with their real length shown live, snapping to corners, walls, straight angles and whole lengths. Fix a line, then lasso a line that meets it and type its length: it stretches away from the fixed line and gets a label. After installing, tap Permissions and allow all, or nothing happens.",
   "author": "pricem0595",
   "name": "ToScale",
-  "versionCode": "45",
-  "versionName": "0.10.5",
+  "versionCode": "46",
+  "versionName": "0.10.6",
   "jsMainPath": "index",
   "uses-permissions": [
     "plugin.permission.FILE:READ",
