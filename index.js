@@ -26,6 +26,8 @@ import {loadSettings} from './src/settingsStore';
 /** Toolbar button: Plugins menu > ToScale opens the settings. */
 const SETTINGS_BUTTON = 10;
 const icon = Image.resolveAssetSource(require('./assets/icon.png')).uri;
+/** Draft's own icon (0.10.5): a set square with a snap ring on its right angle. */
+const draftIcon = Image.resolveAssetSource(require('./assets/draft.png')).uri;
 
 AppRegistry.registerComponent(appName, () => App);
 PluginManager.init();
@@ -60,7 +62,7 @@ const lassoButtons = [
 
 // Draft mode (0.9.0): showType 1, so the host opens the view and blocks the note's pen; Draft's own
 // native view takes the pen instead. Hidden while ToScale is off, like the lasso buttons.
-const draftButton = PluginManager.registerButton(1, ['NOTE'], {id: DRAFT_BUTTON, name: 'Draft', icon, showType: 1})
+const draftButton = PluginManager.registerButton(1, ['NOTE'], {id: DRAFT_BUTTON, name: 'Draft', icon: draftIcon, showType: 1})
   .then(registered => log('setup.draftButton', {registered}))
   .catch(e => log('setup.draftButton.throw', errorText(e)));
 
