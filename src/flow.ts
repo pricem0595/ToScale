@@ -8,17 +8,19 @@
  * immediately for anything else.
  */
 import {PluginCommAPI, PluginFileAPI, PluginManager} from 'sn-plugin-lib';
-import {MIN_LINE_PX, cardSide, insidePage, lengthToPx, pxPerMm, resizeLine} from './geometry';
+import {Pen, draftGeometry, draftStep, endsOf, notePen} from './draft';
+import {MIN_LINE_PX, Unit, cardSide, insidePage, lengthToPx, pxPerMm, resizeLine} from './geometry';
 import {Entry, entryText, entryValue} from './keypad';
 import {awaitLine, readLine, selectLine, setLineEnd, isStraightLine} from './lineOps';
 import {errorText, log} from './log';
 import {convertLabels, findLineLabel, insertLabel, readDrawing, resizeKeepingText, rewriteLabel} from './labelOps';
 import {LabelKind, entryKind, labelText} from './labels';
+import type {Rect} from './pageLayout';
 import {insertScaleNote, readPageScale, rewriteScaleNote} from './pageScale';
 import {NO_PERMISSION, permissionGate} from './permissions';
 import {SCALE_PRESETS, scaleText} from './settings';
-import {Drawing, ScaleCheck, checkScale, checkScales, clearOf, findSeg, inkPx, planAt, spotFor, stuckText} from './rescale';
-import {getSettings} from './settingsStore';
+import {Drawing, ScaleCheck, Seg, checkScale, checkScales, clearOf, findSeg, inkPx, planAt, spotFor, stuckText} from './rescale';
+import {getSettings, updateSettings} from './settingsStore';
 import {isSheet, store} from './store';
 
 const SCREEN_HEIGHT = 1872;
@@ -38,6 +40,26 @@ let applying = false;
 const ensurePermissions = permissionGate(PluginManager, log);
 /** The open page's drawing as the settings card read it, to check a custom scale against. */
 let sheetDrawing: {path: string; page: number; d: Drawing} | null = null;
+
+/** Draft mode's session (0.9.0, at the end of this file), or null when it isn't open. */
+type DraftSession = {
+  path: string;
+  page: number;
+  scaleN: number;
+  unit: Unit;
+  /** The page has a scale note; if not, its first line writes one. */
+  pinned: boolean;
+  pen: Pen;
+  /** The page's ink and text boxes when Draft opened, plus what Draft added since: for label spots. */
+  marks: Seg[];
+  taken: Rect[];
+  /** Lines written, and lines, labels or notes that failed. */
+  lines: number;
+  failed: number;
+  /** Lines are written one at a time, in the order drawn. */
+  queue: Promise<void>;
+};
+let draft: DraftSession | null = null;
 
 export function onPenUp(msg: unknown) {
   if (busy || !getSettings().autoPrompt || !Array.isArray(msg)) {
@@ -73,6 +95,12 @@ export function onMotion(ev: any) {
 /** Plugin view lifecycle: state 3 means the view closed. Unless Set is running, that's a cancel. */
 export function onLife(msg: any) {
   if (!msg || msg.state !== 3 || applying) {
+    return;
+  }
+  if (draft) {
+    // The view closed under Draft mode (not through Done): keep what was drawn, write what waited.
+    log('draft.closed');
+    endDraft(false);
     return;
   }
   if (busy) {
@@ -262,7 +290,8 @@ export async function dismissMessage() {
 function finish() {
   busy = false;
   pending = null;
-  store.set({mode: 'idle', line: null, error: null});
+  draft = null;
+  store.set({mode: 'idle', line: null, error: null, draft: null});
   PluginCommAPI.clearElementCache();
 }
 
@@ -522,4 +551,162 @@ export async function convertPageLabels(to: LabelKind) {
 export async function closeSettings() {
   store.set({mode: 'idle'});
   await PluginManager.closePluginView();
+}
+
+// ---------- Draft mode (0.9.0) ----------
+
+/**
+ * The Plugins menu's Draft button (showType 1: the host has opened the view). Shows the bar at
+ * once, then reads the page: its scale, its lines (for snapping and label spots) and the note's
+ * pen, and gives the native view what it needs.
+ */
+export async function openDraft() {
+  if (busy) {
+    log('draft.busy');
+    return;
+  }
+  busy = true;
+  store.set({mode: 'draft', draft: {view: null, lines: 0, failed: 0}, error: null});
+  try {
+    if (!(await ensurePermissions(true))) {
+      store.set({mode: 'message', message: NO_PERMISSION, draft: null});
+      return;
+    }
+    const path = ok(await PluginCommAPI.getCurrentFilePath());
+    const page = ok(await PluginCommAPI.getCurrentPageNum());
+    if (typeof path !== 'string' || typeof page !== 'number') {
+      store.set({mode: 'message', message: 'Open a note page to draft on.', draft: null});
+      return;
+    }
+    const size = ok(await PluginFileAPI.getPageSize(path, page)) || {};
+    const width = size.width || 1404;
+    const s = getSettings();
+    const ps = await readPageScale(path, page);
+    const scaleN = ps ? ps.scaleN : s.defaultScaleN;
+    const d = await readDrawing(path, page, width);
+    const pen = notePen(ok(await PluginCommAPI.getPenInfo()));
+    const k = pxPerMm(width);
+    if (store.get().mode !== 'draft') {
+      return; // closed while the page was read
+    }
+    draft = {
+      path,
+      page,
+      scaleN,
+      unit: s.unit,
+      pinned: !!ps,
+      pen,
+      marks: [...d.marks],
+      taken: d.texts.map(t => t.rect),
+      lines: 0,
+      failed: 0,
+      queue: Promise.resolve(),
+    };
+    const view = {unit: s.unit, scaleN, pxPerMm: k, step: draftStep(s.unit, scaleN, k), ends: endsOf(d.lines), inkWidth: Math.max(2, inkPx(pen.width))};
+    store.set({draft: {view, lines: 0, failed: 0}});
+    log('draft.open', {page, scaleN, pinned: !!ps, unit: s.unit, step: view.step, ends: d.lines.length * 2, pen, labels: s.draftLabels});
+  } catch (e) {
+    log('draft.open.throw', errorText(e));
+    store.set({mode: 'message', message: 'Something went wrong opening Draft. Nothing was changed.', draft: null});
+  }
+}
+
+/** A line DraftView finished (index.js listens for it). Lines are written in the order drawn. */
+export function onDraftLine(e: any) {
+  const s = draft;
+  if (!s || !e) {
+    return;
+  }
+  s.queue = s.queue.then(() => writeDraftLine(s, e)).catch(err => log('draft.line.throw', errorText(err)));
+}
+
+/**
+ * Write one line into the note while the view is open, and its label if Labels is on; one Undo step
+ * each. The page's first line writes its scale note first, so Undo takes the lines back before it.
+ */
+async function writeDraftLine(s: DraftSession, e: any) {
+  const a = {x: Number(e.x0), y: Number(e.y0)};
+  const b = {x: Number(e.x1), y: Number(e.y1)};
+  const value = Number(e.value);
+  let noted: boolean | undefined;
+  if (!s.pinned) {
+    s.pinned = true;
+    noted = await insertScaleNote(s.scaleN);
+  }
+  const t = Date.now();
+  const r: any = await PluginCommAPI.insertGeometry(draftGeometry(a, b, s.pen));
+  const done = !!ok(r);
+  let label: string | null = null;
+  let labelled: boolean | undefined;
+  if (done) {
+    s.lines++;
+    s.marks.push({start: a, end: b, w: inkPx(s.pen.width)});
+    if (getSettings().draftLabels && value > 0) {
+      // Where Set would put it, clear of the page's ink and labels and of what Draft has added.
+      label = labelText(value, s.unit === 'mm' ? 'mm' : 'ftin');
+      const spot = spotFor({start: a, end: b}, label, clearOf(s.marks, s.taken), s.marks);
+      s.taken.push(spot.box.rect);
+      labelled = await insertLabel(label, spot.box);
+    }
+  }
+  if (!done || labelled === false || noted === false) {
+    s.failed++;
+  }
+  log('draft.line', {
+    a,
+    b,
+    value,
+    done,
+    label,
+    labelled,
+    noted,
+    snaps: {start: e.startSnapped, end: e.endSnapped, aligned: e.aligned, angle: e.angleSnapped, length: e.lengthSnapped},
+    moves: e.moves,
+    ms: e.ms,
+    writeMs: Date.now() - t,
+    error: done ? undefined : r && r.error,
+  });
+  const bar = store.get().draft;
+  if (bar && store.get().mode === 'draft') {
+    store.set({draft: {...bar, lines: s.lines, failed: s.failed}});
+  }
+}
+
+/** The bar's Labels chip: a label beside each line drawn from now on, or none. Kept in the settings. */
+export function toggleDraftLabels() {
+  updateSettings(x => ({...x, draftLabels: !x.draftLabels}));
+}
+
+/** The bar's Done: finish writing the last lines, then close the view. */
+export async function closeDraft() {
+  if (applying) {
+    return;
+  }
+  await endDraft(true);
+}
+
+async function endDraft(closeView: boolean) {
+  const s = draft;
+  applying = true;
+  draft = null; // lines drawn from here on are dropped: the session is over
+  try {
+    if (s) {
+      await s.queue;
+      log('draft.end', {page: s.page, lines: s.lines, failed: s.failed});
+    }
+    store.set({mode: 'idle'});
+    if (closeView) {
+      await PluginManager.closePluginView();
+    }
+    if (s && s.failed) {
+      await showMessage(`${s.failed === 1 ? 'One line or label' : `${s.failed} lines or labels`} couldn't be written into the note.`);
+    }
+  } catch (e) {
+    log('draft.end.throw', errorText(e));
+  } finally {
+    applying = false;
+    if (store.get().mode !== 'message') {
+      finish();
+    }
+  }
 }

@@ -15,6 +15,8 @@ export type Settings = {
   defaultScaleN: number;
   /** Prompt after each snapped straight line. */
   autoPrompt: boolean;
+  /** Draft mode writes a dimension label beside each line it draws (0.9.0). */
+  draftLabels: boolean;
 };
 
 /**
@@ -29,7 +31,7 @@ export const SCALE_PRESETS = [5, 12, 24, 30, 48, 50, 70, 96, 100];
 export const MAX_SCALE = 999999;
 const FILE_VERSION = 3;
 
-export const DEFAULT_SETTINGS: Settings = {unit: 'ftin', defaultScaleN: 50, autoPrompt: true};
+export const DEFAULT_SETTINGS: Settings = {unit: 'ftin', defaultScaleN: 50, autoPrompt: true, draftLabels: false};
 
 export function validScale(n: unknown): n is number {
   return typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= MAX_SCALE;
@@ -51,6 +53,7 @@ export function parseSettings(text: string | null | undefined): Settings {
     // Any valid scale: a preset, a custom one, or one that was a preset before (1:20).
     defaultScaleN: validScale(raw.defaultScaleN) ? raw.defaultScaleN : DEFAULT_SETTINGS.defaultScaleN,
     autoPrompt: typeof raw.autoPrompt === 'boolean' ? raw.autoPrompt : DEFAULT_SETTINGS.autoPrompt,
+    draftLabels: typeof raw.draftLabels === 'boolean' ? raw.draftLabels : DEFAULT_SETTINGS.draftLabels,
   };
 }
 

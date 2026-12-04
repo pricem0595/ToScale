@@ -2,11 +2,11 @@
  * ToScale entry: buttons and listeners. The flow itself is in src/flow.ts.
  * @format
  */
-import {AppRegistry, Image} from 'react-native';
+import {AppRegistry, DeviceEventEmitter, Image} from 'react-native';
 import {PluginManager} from 'sn-plugin-lib';
 import App from './App';
 import {name as appName} from './app.json';
-import {onLife, onMotion, onPenUp, openSettings, setLengthFromLasso} from './src/flow';
+import {onDraftLine, onLife, onMotion, onPenUp, openDraft, openSettings, setLengthFromLasso} from './src/flow';
 import {errorText, log} from './src/log';
 import {loadSettings} from './src/settingsStore';
 
@@ -14,6 +14,8 @@ import {loadSettings} from './src/settingsStore';
 const SETTINGS_BUTTON = 10;
 /** Lasso toolbar button: "Set length" for a lassoed straight line. */
 const LASSO_BUTTON = 20;
+/** Toolbar button: Plugins menu > Draft opens Draft mode (0.9.0). */
+const DRAFT_BUTTON = 30;
 const icon = Image.resolveAssetSource(require('./assets/icon.png')).uri;
 
 AppRegistry.registerComponent(appName, () => App);
@@ -45,6 +47,12 @@ PluginManager.registerButton(2, ['NOTE'], {
   .then(registered => log('setup.lassoButton', {registered}))
   .catch(e => log('setup.lassoButton.throw', errorText(e)));
 
+// Draft mode (0.9.0): showType 1, so the host opens the view and blocks the note's pen; Draft's own
+// native view takes the pen instead.
+PluginManager.registerButton(1, ['NOTE'], {id: DRAFT_BUTTON, name: 'Draft', icon, showType: 1})
+  .then(registered => log('setup.draftButton', {registered}))
+  .catch(e => log('setup.draftButton.throw', errorText(e)));
+
 // 0.3.1's lasso probe button (id 90) is simply no longer registered; that removed the config
 // button in 0.3.0. Never unregisterButton a button that may be gone: the call never resolves.
 
@@ -55,6 +63,8 @@ PluginManager.registerButtonListener({
       openSettings().catch(e => log('settings.throw', errorText(e)));
     } else if (event.id === LASSO_BUTTON) {
       setLengthFromLasso();
+    } else if (event.id === DRAFT_BUTTON) {
+      openDraft().catch(e => log('draft.throw', errorText(e)));
     }
   },
 });
@@ -76,3 +86,6 @@ PluginManager.registerPluginLifeListener({
     onLife(msg);
   },
 });
+
+// Each line Draft mode's native view finishes (DraftView.kt).
+DeviceEventEmitter.addListener('ToScaleDraftLine', e => onDraftLine(e));

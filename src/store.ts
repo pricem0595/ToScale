@@ -27,7 +27,23 @@ export type Sheet = {
 export const isSheet = (s: ViewState['sheet']): s is Sheet =>
   typeof s === 'object' && s !== null;
 
-export type Mode = 'idle' | 'prompt' | 'message' | 'settings';
+/**
+ * What Draft mode's native view is given, made once when Draft opens so it never changes during a
+ * session (App memoises the view on it). unit and scaleN are the page's; step is in inches or mm.
+ */
+export type DraftView = {
+  unit: Unit;
+  scaleN: number;
+  pxPerMm: number;
+  step: number;
+  ends: number[];
+  inkWidth: number;
+};
+
+/** Draft mode's bar: null view while the page is read; lines written, and writes that failed. */
+export type DraftState = {view: DraftView | null; lines: number; failed: number};
+
+export type Mode = 'idle' | 'prompt' | 'message' | 'settings' | 'draft';
 
 export type ViewState = {
   mode: Mode;
@@ -47,6 +63,8 @@ export type ViewState = {
    * were refused, null if there's no page.
    */
   sheet: Sheet | 'loading' | 'denied' | null;
+  /** Draft mode (0.9.0), or null when it isn't open. */
+  draft: DraftState | null;
 };
 
 let state: ViewState = {
@@ -60,6 +78,7 @@ let state: ViewState = {
   error: null,
   message: '',
   sheet: null,
+  draft: null,
 };
 const listeners = new Set<() => void>();
 

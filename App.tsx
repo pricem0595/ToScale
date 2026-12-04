@@ -7,17 +7,19 @@
  * while open (an error replaces the info line), so each tap is a small partial refresh.
  * @format
  */
-import React, {useEffect, useState, useSyncExternalStore} from 'react';
-import {Pressable, StyleSheet, Text, View} from 'react-native';
+import React, {memo, useEffect, useState, useSyncExternalStore} from 'react';
+import {PixelRatio, Pressable, StyleSheet, Text, View, requireNativeComponent} from 'react-native';
 import {PluginManager} from 'sn-plugin-lib';
 import {distance, formatLength, pxPerMm, pxToLength} from './src/geometry';
-import {cancel, changePageScale, changePageScaleCustom, closeSettings, convertPageLabels, dismissMessage, submit} from './src/flow';
+import {stepText} from './src/draft';
+import {cancel, changePageScale, changePageScaleCustom, closeDraft, closeSettings, convertPageLabels, dismissMessage, submit, toggleDraftLabels} from './src/flow';
 import type {LabelKind} from './src/labels';
 import {EMPTY_ENTRY, KEY_BACK, KEY_FT, entryText, pressKey} from './src/keypad';
 import {SCALE_PRESETS, Settings, customScale, scaleText} from './src/settings';
 import {settingsStore, updateSettings} from './src/settingsStore';
+import {BAR_TOP, TOOLBAR_LEFT} from './src/pageLayout';
 import {NO_PERMISSION} from './src/permissions';
-import {isSheet, store} from './src/store';
+import {DraftView, isSheet, store} from './src/store';
 
 // The prompt card at 75% of 0.6.1's size (Matt, 2026-12-02): keys about 5 mm tall on the Nomad.
 const KEY_W = 72;
@@ -283,8 +285,75 @@ function MessageCard({message}: {message: string}) {
   );
 }
 
+/** Draft mode's native drawing surface (android/.../draft/DraftView.kt). */
+const NativeDraftView: any = requireNativeComponent('ToScaleDraftView');
+
+/** The Nomad screen's height in px; the bar covers the bottom bar's strip below BAR_TOP. */
+const SCREEN_H = 1872;
+
+/** The native view, memoised on its props (made once per session), so bar updates never reach it. */
+const DraftCanvas = memo(function DraftCanvas({v}: {v: DraftView}) {
+  return (
+    <NativeDraftView
+      style={StyleSheet.absoluteFill}
+      unit={v.unit}
+      scaleN={v.scaleN}
+      pxPerMm={v.pxPerMm}
+      step={v.step}
+      ends={v.ends}
+      inkWidth={v.inkWidth}
+      areaRight={TOOLBAR_LEFT}
+      areaBottom={BAR_TOP}
+      snapDeg={4}
+      penOnly
+    />
+  );
+});
+
+function BarButton({label, onPress, on}: {label: string; onPress: () => void; on?: boolean}) {
+  return (
+    <Pressable style={[styles.barButton, on && styles.chipOn]} onPress={onPress}>
+      <Text style={[styles.barButtonText, on && styles.chipTextOn]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+/**
+ * Draft mode (0.9.0): the see-through native surface over the page, and a bar across the bottom
+ * bar's strip, where nobody draws: Done, Labels, and the scale and length step.
+ */
+function DraftSurface() {
+  const {draft} = useSyncExternalStore(store.subscribe, store.get);
+  const settings = useSyncExternalStore(settingsStore.subscribe, settingsStore.get);
+  const v = draft ? draft.view : null;
+  const parts = v ? [scaleText(v.scaleN), `snaps to ${stepText(v.step, v.unit)}`] : ['Reading the page…'];
+  if (draft && draft.lines) {
+    parts.push(plural(draft.lines, 'line'));
+  }
+  if (draft && draft.failed) {
+    parts.push(`${draft.failed} not written`);
+  }
+  return (
+    <View style={styles.draftRoot}>
+      {v ? <DraftCanvas v={v} /> : null}
+      <View style={[styles.draftBar, {top: BAR_TOP / PixelRatio.get(), height: (SCREEN_H - BAR_TOP) / PixelRatio.get()}]}>
+        <BarButton label="Done" on onPress={closeDraft} />
+        <BarButton label={settings.draftLabels ? 'Labels on' : 'Labels off'} onPress={toggleDraftLabels} />
+        <Text style={styles.barInfo} numberOfLines={1}>
+          {parts.join(' · ')}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
 function App(): React.JSX.Element | null {
   const s = useSyncExternalStore(store.subscribe, store.get);
+  if (s.mode === 'draft') {
+    return <DraftSurface />;
+  }
   if (s.mode === 'idle') {
     // Normally the view is closed in idle. If the host ever shows it anyway, the pen is blocked
     // and Back doesn't close plugin views, so a tap anywhere must close it.
@@ -335,6 +404,21 @@ const styles = StyleSheet.create({
   chipTextDisabled: {color: '#9a9a9a'},
   message: {fontSize: 24, color: '#000000', marginHorizontal: GAP, marginBottom: 12},
   footer: {flexDirection: 'row', justifyContent: 'flex-end'},
+  draftRoot: {flex: 1, backgroundColor: 'transparent'},
+  draftBar: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#ffffff',
+    borderTopColor: '#000000',
+    borderTopWidth: 2,
+    paddingHorizontal: PAD,
+  },
+  barButton: {height: 40, minWidth: 110, marginRight: 8, paddingHorizontal: 10, borderColor: '#000000', borderWidth: 2, alignItems: 'center', justifyContent: 'center'},
+  barButtonText: {fontSize: 20, color: '#000000'},
+  barInfo: {flex: 1, fontSize: 18, color: '#000000', marginLeft: 6},
 });
 
 export default App;

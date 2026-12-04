@@ -2,7 +2,8 @@
 
 A Supernote plugin for drawing to scale. Draw a straight line, type the real-world length it
 stands for, and ToScale resizes the line to that length at the page's scale and writes the
-dimension beside it. Change a page's scale later and the whole drawing resizes with it.
+dimension beside it. Or draft lines in [Draft mode](#draft-mode), with each line's length shown
+live as you draw. Change a page's scale later and the whole drawing resizes with it.
 
 Made for the Supernote Nomad.
 
@@ -68,6 +69,32 @@ knows which line it belongs to.
 
 The line is resized and its label is rewritten. This also works with the automatic keypad turned
 off, and on lines you drew without ToScale.
+
+## Draft mode
+
+Draw lines with their real-world length showing as you go, like a CAD line tool.
+
+1. In a note, open the toolbar's **Plugins** menu and tap **Draft**. A bar appears along the
+   bottom of the screen; the page stays visible.
+2. Put the pen down where the line starts and drag. A dashed line follows the pen, with its
+   length at the page's scale, for example `12ft 6in`.
+3. Lift the pen. The line goes into the note.
+4. Draw as many lines as you like, then tap **Done**.
+
+While you drag, the line snaps:
+
+- **to line ends**: a line starting or ending near the end of another line joins it exactly, so
+  corners meet (a small ring shows it);
+- **into line with a corner**: a flat, upright or 45° line stops where it lines up with another
+  line's end (a dotted guide shows which), so a rectangle's last corner lands under its first;
+- **to straight angles**: flat, upright and 45° when you're close to them; otherwise the label also
+  shows the angle;
+- **to whole lengths**: a step that suits the scale, shown in the bar (2 in at 1:150, 1 in at 1:48,
+  20 mm at 1:50).
+
+Lines are drawn in the pen you have selected. Each one is a separate step for Undo. Tap
+**Labels on** in the bar to write each new line's length beside it, the same label Set writes; the
+choice is remembered. Only the pen's tip draws: a finger or the pen's eraser end doesn't.
 
 ## Page scale
 
@@ -146,6 +173,7 @@ create a note or add a page.
 - ToScale asks for its permissions when you open its settings, not when you draw a line. Allow
   them after installing (see [Install](#install)).
 - Only snapped straight lines can be set; shapes, curves and pen strokes can't.
+- Draft mode draws straight lines only, and the page must not be zoomed while you draft.
 - Changing a page's scale takes several seconds, and undoing it takes several taps of Undo: two
   for each text box on the page (lifted off, put back), one for the resize and one for the scale
   note.

@@ -28,7 +28,7 @@ export const settingsStore = {
 };
 
 function summary(s: Settings) {
-  return {unit: s.unit, defaultScaleN: s.defaultScaleN, autoPrompt: s.autoPrompt};
+  return {unit: s.unit, defaultScaleN: s.defaultScaleN, autoPrompt: s.autoPrompt, draftLabels: s.draftLabels};
 }
 
 export async function loadSettings() {
