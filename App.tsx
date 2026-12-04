@@ -11,10 +11,10 @@ import React, {useEffect, useState, useSyncExternalStore} from 'react';
 import {Pressable, StyleSheet, Text, View} from 'react-native';
 import {PluginManager} from 'sn-plugin-lib';
 import {distance, formatLength, pxPerMm, pxToLength} from './src/geometry';
-import {cancel, changePageScale, closeSettings, convertPageLabels, dismissMessage, submit} from './src/flow';
+import {cancel, changePageScale, changePageScaleCustom, closeSettings, convertPageLabels, dismissMessage, submit} from './src/flow';
 import type {LabelKind} from './src/labels';
 import {EMPTY_ENTRY, KEY_BACK, KEY_FT, entryText, pressKey} from './src/keypad';
-import {SCALE_PRESETS, Settings, scaleText} from './src/settings';
+import {SCALE_PRESETS, Settings, customScale, scaleText} from './src/settings';
 import {settingsStore, updateSettings} from './src/settingsStore';
 import {NO_PERMISSION} from './src/permissions';
 import {isSheet, store} from './src/store';
@@ -128,9 +128,62 @@ function Chip({label, on, onPress, wide, disabled}: ChipProps) {
 
 const change = (patch: Partial<Settings>) => updateSettings(x => ({...x, ...patch}));
 
+/** Which scale the Custom keypad is setting. */
+type CustomFor = 'page' | 'default';
+
+/**
+ * The Custom button's keypad: type N for 1:N. For the page, the scale is checked against the
+ * drawing like the presets, and a refusal says why on the info line. ✕ goes back to the settings.
+ */
+function CustomScaleCard({target, onDone}: {target: CustomFor; onDone: () => void}) {
+  const [entry, setEntry] = useState(EMPTY_ENTRY);
+  const [error, setError] = useState<string | null>(null);
+  const press = (key: string) => {
+    setError(null);
+    setEntry(e => pressKey(e, key, 'mm')); // the mm keypad: digits and '.', no ft
+  };
+  const set = () => {
+    if (!entry.rest) {
+      setError('Type a scale');
+      return;
+    }
+    const n = customScale(entry.rest);
+    if (n === null) {
+      setError('Not a scale');
+      return;
+    }
+    if (target === 'default') {
+      change({defaultScaleN: n});
+      onDone();
+      return;
+    }
+    const refused = changePageScaleCustom(n);
+    if (refused) {
+      setError(refused);
+    } else {
+      onDone();
+    }
+  };
+  return (
+    <View style={[styles.card, {width: CARD_W}]} onStartShouldSetResponder={keepTouch}>
+      <View style={styles.header}>
+        <Text style={[styles.display, !entry.rest && styles.placeholder]} numberOfLines={1}>
+          {entry.rest ? `1:${entry.rest}` : 'type N for 1:N'}
+        </Text>
+        <CloseButton onPress={onDone} />
+      </View>
+      <Text style={[styles.info, error ? styles.error : null]} numberOfLines={1}>
+        {error || (target === 'page' ? 'custom scale for this page' : 'custom default for new pages')}
+      </Text>
+      <Keypad withFt={false} onKey={press} onSet={set} />
+    </View>
+  );
+}
+
 function SettingsCard() {
   const {sheet} = useSyncExternalStore(store.subscribe, store.get);
   const settings = useSyncExternalStore(settingsStore.subscribe, settingsStore.get);
+  const [custom, setCustom] = useState<CustomFor | null>(null);
 
   const def = settings.defaultScaleN;
   // A page without a scale note is at the default; the grid stays the same size while it loads.
@@ -163,6 +216,16 @@ function SettingsCard() {
   };
   const convert = (to: LabelKind) => convertPageLabels(to);
 
+  if (custom) {
+    return <CustomScaleCard target={custom} onDone={() => setCustom(null)} />;
+  }
+  // The Custom chip shows a scale that isn't a preset (a custom one, or an old preset like 1:20),
+  // black like a chosen preset; tapping it still opens the keypad.
+  const customChip = (n: number | null, onPress: () => void, disabled = false) => {
+    const own = n !== null && !SCALE_PRESETS.includes(n);
+    return <Chip label={own ? scaleText(n) : 'Custom'} on={own} disabled={disabled} onPress={onPress} />;
+  };
+
   return (
     <View style={[styles.card, {width: SETTINGS_W}]} onStartShouldSetResponder={keepTouch}>
       <View style={styles.header}>
@@ -175,6 +238,7 @@ function SettingsCard() {
         {SCALE_PRESETS.map(n => (
           <Chip key={n} label={scaleText(n)} on={page === n} disabled={!usable(n)} onPress={() => rescale(n)} />
         ))}
+        {customChip(page, () => setCustom('page'), !checks || !isSheet(sheet) || sheet.stuck !== null)}
       </View>
       <Text style={styles.caption}>{pageCaption}</Text>
 
@@ -183,6 +247,7 @@ function SettingsCard() {
         {SCALE_PRESETS.map(n => (
           <Chip key={n} label={scaleText(n)} on={def === n} onPress={() => change({defaultScaleN: n})} />
         ))}
+        {customChip(def, () => setCustom('default'))}
       </View>
 
       <View style={styles.settingRow}>

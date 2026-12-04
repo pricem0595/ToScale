@@ -71,9 +71,9 @@ off, and on lines you drew without ToScale.
 
 ## Page scale
 
-Every page has its own scale, from 1:1 (full size) to 1:50. The first time you set a line on a
-page, ToScale writes the page's scale in the bottom bar, for example `SCALE 1:20`, using your
-default scale. Everything on that page is measured at that scale from then on.
+Every page has its own scale: a preset from 1:5 to 1:100, or any custom 1:N. The first time you
+set a line on a page, ToScale writes the page's scale in the bottom bar, for example `SCALE 1:50`,
+using your default scale. Everything on that page is measured at that scale from then on.
 
 ## Settings
 
@@ -82,16 +82,21 @@ permissions yet, it asks for them first.
 
 ### Scale for this page
 
+The presets are 1:5, 1:12, 1:24, 1:30, 1:48, 1:50, 1:70, 1:96 and 1:100. For any other scale, tap
+**Custom**, type N for 1:N on the keypad and tap **Set**. If the page is already at a scale that
+isn't a preset, the Custom button shows it.
+
 Tap a scale to change the page to it. The whole drawing (everything above the bottom bar) is
 resized to match:
 
-- Going from 1:20 to 1:10 doubles the drawing; going from 1:20 to 1:50 shrinks it to 40%.
+- Going from 1:48 to 1:24 doubles the drawing; going from 1:50 to 1:100 halves it.
 - Lines and shapes keep their real-world lengths, so every label stays true.
 - Text keeps its size. Labels go back beside their lines, clear of the ink.
 - The drawing resizes about the template's corner (bottom left), so positions keep their
   readings on the template's axes.
 
-A scale is greyed out when the page can't take it, and the caption says why:
+A preset is greyed out when the page can't take it, and the caption says why. A custom scale is
+checked the same way when you tap Set, and the keypad card says why if the page can't take it:
 
 - the drawing would run off the page or under the toolbar,
 - a line would become too short to draw,
@@ -103,7 +108,8 @@ Undo reverses a change of scale one step at a time (see [Known limitations](#kno
 
 ### Default scale, for new pages
 
-The scale a page gets when you set its first line. It starts at 1:50.
+The scale a page gets when you set its first line. It starts at 1:50; **Custom** sets any other
+1:N.
 
 ### Units
 
@@ -140,7 +146,6 @@ create a note or add a page.
 - ToScale asks for its permissions when you open its settings, not when you draw a line. Allow
   them after installing (see [Install](#install)).
 - Only snapped straight lines can be set; shapes, curves and pen strokes can't.
-- Scales run from 1:1 to 1:50, with no custom scale.
 - Changing a page's scale takes several seconds, and undoing it takes several taps of Undo: two
   for each text box on the page (lifted off, put back), one for the resize and one for the scale
   note.

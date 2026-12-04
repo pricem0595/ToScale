@@ -14,7 +14,10 @@ export type Sheet = {
   width: number;
   scaleN: number | null;
   noteRect: Rect | null;
-  /** Which preset scales the page can take (rescale.ts); null while they're being worked out. */
+  /**
+   * Which scales the page can take (rescale.ts): the presets, plus a custom one once it has been
+   * checked; null while they're being worked out.
+   */
   checks: Record<number, ScaleCheck> | null;
   /** Text that ink runs through, which stops every rescale. */
   stuck: string | null;

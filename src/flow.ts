@@ -17,7 +17,7 @@ import {LabelKind, entryKind, labelText} from './labels';
 import {insertScaleNote, readPageScale, rewriteScaleNote} from './pageScale';
 import {NO_PERMISSION, permissionGate} from './permissions';
 import {SCALE_PRESETS, scaleText} from './settings';
-import {checkScales, clearOf, findSeg, inkPx, planAt, spotFor, stuckText} from './rescale';
+import {Drawing, ScaleCheck, checkScale, checkScales, clearOf, findSeg, inkPx, planAt, spotFor, stuckText} from './rescale';
 import {getSettings} from './settingsStore';
 import {isSheet, store} from './store';
 
@@ -36,6 +36,8 @@ let busy = false;
 let applying = false;
 /** Checks ToScale's file permissions; with true, asks for missing ones (permissions.ts). */
 const ensurePermissions = permissionGate(PluginManager, log);
+/** The open page's drawing as the settings card read it, to check a custom scale against. */
+let sheetDrawing: {path: string; page: number; d: Drawing} | null = null;
 
 export function onPenUp(msg: unknown) {
   if (busy || !getSettings().autoPrompt || !Array.isArray(msg)) {
@@ -316,6 +318,7 @@ export async function setLengthFromLasso() {
  * closed), then fill in the page.
  */
 export async function openSettings() {
+  sheetDrawing = null;
   store.set({mode: 'settings', sheet: 'loading', error: null});
   // The units and defaults work without permissions (the settings file is ToScale's own); the
   // page part needs them.
@@ -360,6 +363,7 @@ export async function openSettings() {
     }
     const now = store.get().sheet;
     if (isSheet(now) && now.path === path && now.page === page) {
+      sheetDrawing = {path, page, d};
       store.set({sheet: {...now, checks, stuck}});
     }
     const widths = [...new Set(d.marks.map(s => s.w))];
@@ -449,6 +453,39 @@ export async function changePageScale(newN: number) {
       finish();
     }
   }
+}
+
+/** Why a custom scale was refused, short enough for the keypad card's one info line. */
+const CUSTOM_REFUSED: Partial<Record<ScaleCheck, (s: string) => string>> = {
+  nofit: s => `At ${s} it runs off the page`,
+  tiny: s => `At ${s} a line gets too short`,
+  crowded: s => `At ${s} text lands on a line`,
+  stuck: () => 'A line runs through some text',
+};
+
+/**
+ * Settings > Custom, for the open page: check 1:n against the drawing read when the card opened,
+ * as the presets were, then change the page to it. Returns why it can't, or null when there is
+ * nothing to do (the page is at 1:n already) or the change has started (the view closes).
+ */
+export function changePageScaleCustom(n: number): string | null {
+  const sheet = store.get().sheet;
+  const drawing = sheetDrawing;
+  if (!isSheet(sheet) || !sheet.checks || !drawing || drawing.path !== sheet.path || drawing.page !== sheet.page) {
+    return 'Still reading the page';
+  }
+  const fromN = sheet.scaleN ?? getSettings().defaultScaleN;
+  const check = checkScale(drawing.d, fromN, n, sheet.width);
+  log('settings.custom', {page: sheet.page, fromN, n, check});
+  if (check === 'current') {
+    return null;
+  }
+  if (check !== 'ok') {
+    return (CUSTOM_REFUSED[check] ?? (s => `The page can't take ${s}`))(scaleText(n));
+  }
+  store.set({sheet: {...sheet, checks: {...sheet.checks, [n]: check}}});
+  changePageScale(n);
+  return null;
 }
 
 /**

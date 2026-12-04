@@ -18,15 +18,14 @@ export type Settings = {
 };
 
 /**
- * The scales a page can be set to. No custom scale and nothing smaller than 1:50 (Matt,
- * 2026-12-02): 1:100 isn't practical on the Nomad, and with 1:50 as the default a page's drawing
- * only grows when its scale changes, never shrinks so far its labels crowd the lines.
+ * The preset scales, beside a Custom button that takes any other 1:N (Matt, 2026-12-03: 1:1, 1:2,
+ * 1:10 and 1:20 dropped; 1:12, 1:24, 1:70, 1:96, 1:100 and Custom added). Which ones a page can
+ * change to, custom included, is worked out from its drawing (rescale.checkScale), so a scale
+ * that would shrink the labels onto the lines is greyed out or refused.
  */
-export const SCALE_PRESETS = [1, 2, 5, 10, 20, 30, 48, 50]; // 1:30 added (Matt, 2026-12-02)
-// Which of these a page can change to is worked out from its drawing (rescale.checkScale): Matt,
-// 2026-12-02, in place of 0.6.5's two presets either way from where the page started.
+export const SCALE_PRESETS = [5, 12, 24, 30, 48, 50, 70, 96, 100];
 
-/** Any scale a page's note can say, including ones from before 0.6.4 (1:100, custom). */
+/** The largest scale a page's note can say, preset or custom. */
 export const MAX_SCALE = 999999;
 const FILE_VERSION = 3;
 
@@ -49,8 +48,8 @@ export function parseSettings(text: string | null | undefined): Settings {
   }
   return {
     unit: raw.unit === 'mm' || raw.unit === 'ftin' ? raw.unit : DEFAULT_SETTINGS.unit,
-    // A default from before 0.6.4 that's no longer offered (1:100, a custom scale) becomes 1:50.
-    defaultScaleN: SCALE_PRESETS.includes(raw.defaultScaleN) ? raw.defaultScaleN : DEFAULT_SETTINGS.defaultScaleN,
+    // Any valid scale: a preset, a custom one, or one that was a preset before (1:20).
+    defaultScaleN: validScale(raw.defaultScaleN) ? raw.defaultScaleN : DEFAULT_SETTINGS.defaultScaleN,
     autoPrompt: typeof raw.autoPrompt === 'boolean' ? raw.autoPrompt : DEFAULT_SETTINGS.autoPrompt,
   };
 }
@@ -62,4 +61,16 @@ export function serializeSettings(s: Settings): string {
 /** "1:48", "1:2.5". */
 export function scaleText(n: number): string {
   return `1:${Number(n.toFixed(3))}`;
+}
+
+/**
+ * N of a custom 1:N typed on the keypad ("36", "2.5"), or null if it isn't a scale. Rounded to the
+ * three decimals scaleText shows, so the scale note reads back as the scale that was set.
+ */
+export function customScale(typed: string): number | null {
+  if (!/^(\d+(\.\d*)?|\.\d+)$/.test(typed)) {
+    return null;
+  }
+  const n = Number(Number(typed).toFixed(3));
+  return validScale(n) ? n : null;
 }
