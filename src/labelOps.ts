@@ -1,6 +1,6 @@
 /**
- * Dimension labels on the Nomad: writing a line's label when its length is set, and
- * rewriting a page's labels after a rescale or for Convert.
+ * Dimension labels and other text on the Nomad: writing a line's label when its length is set,
+ * rewriting a page's labels for Convert, and reading the page's drawing.
  *
  * Every label change is an editor edit, so Undo keeps working: insertText for a new label, and
  * modifyLassoText on a lasso holding only that label to change one. **No page-data writes on text
@@ -14,28 +14,8 @@ import {LABEL_FONT, LabelBox, LabelKind, convertLabel, parseLabel} from './label
 import type {Point} from './geometry';
 import type {PageLine} from './lineOps';
 import {isStraightLine} from './lineOps';
-import {BAR_TOP, ORIGIN, Rect, parseScaleNote} from './pageLayout';
-import {ResizeResult, resizeDrawing} from './pageScale';
-import {
-  Drawing,
-  Move,
-  PlanText,
-  Seg,
-  LIFT_INSET,
-  checkScale,
-  clearOf,
-  crossedTexts,
-  findSeg,
-  inkPx,
-  labelBoxFor,
-  liftBox,
-  matchLabels,
-  measuredMove,
-  moveAbout,
-  moveSeg,
-  planTexts,
-  spotFor,
-} from './rescale';
+import {BAR_TOP, Rect, parseScaleNote} from './pageLayout';
+import {Drawing, PageText, Seg, LIFT_INSET, clearOf, findSeg, inkPx, labelBoxFor, liftBox, matchLabels, spotFor} from './drawing';
 
 const ok = (r: any) => (r && r.success ? r.result : undefined);
 
@@ -218,7 +198,7 @@ export async function awaitText(path: string, page: number, text: string, rect: 
 }
 
 /** A text box in the drawing, with the box as stored, to put other text back exactly as it was. */
-export type DrawingText = PlanText & {box: any};
+export type DrawingText = PageText & {box: any};
 
 /** The drawing above the bottom bar, as a rescale sees it (rescale.ts): its ink, lines and text. */
 export type PageDrawing = Drawing & {texts: DrawingText[]};
@@ -335,6 +315,26 @@ export async function readDrawing(path: string, page: number, pageWidth: number)
   return {ink, lines, marks, texts};
 }
 
+/**
+ * The page's straight lines and its text boxes above the bottom bar: enough to tell which lines are
+ * fixed (fixed.ts), quick enough to run after a lasso. Pen strokes aren't read.
+ */
+export async function readLinesAndText(path: string, page: number): Promise<{lines: Seg[]; texts: {text: string; rect: Rect}[]}> {
+  const all: any[] = ok(await PluginFileAPI.getElements(page, path)) || [];
+  try {
+    const texts: {text: string; rect: Rect}[] = [];
+    for (const el of all) {
+      const tb = el && el.type === 500 ? el.textBox : null;
+      if (tb && tb.textRect && tb.textRect.top < BAR_TOP) {
+        texts.push({text: tb.textContentFull || '', rect: {...tb.textRect}});
+      }
+    }
+    return {lines: straightLines(all), texts};
+  } finally {
+    recycleAll(all);
+  }
+}
+
 function sameRect(a: Rect, b: Rect): boolean {
   return a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom;
 }
@@ -399,7 +399,7 @@ async function awaitGone(path: string, page: number, rect: Rect, maxReads = 10):
  * Take a text box off the page: lasso just it (lassoText) and delete it (an editor edit, so Undo
  * restores it). `marks` is the page's ink.
  */
-async function liftText(path: string, page: number, t: DrawingText, marks: Seg[]): Promise<boolean> {
+export async function liftText(path: string, page: number, t: {text: string; rect: Rect}, marks: Seg[]): Promise<boolean> {
   const r = t.rect;
   if (!(await lassoText('text.lift', t.text, r, marks))) {
     return false;
@@ -412,113 +412,4 @@ async function liftText(path: string, page: number, t: DrawingText, marks: Seg[]
   const reads = done ? await awaitGone(path, page, r) : 0;
   log('text.lift', {text: t.text, done, reads, error: res && res.error});
   return done;
-}
-
-const TEXT_FIELDS = ['fontSize', 'textAlign', 'textBold', 'textItalics', 'textFrameWidthType', 'textFrameStyle', 'textEditable'];
-
-/** Other text goes back as it was stored, with a new box. */
-function textPayload(t: DrawingText, rect: Rect) {
-  const p: any = {textContentFull: t.text, textRect: rect};
-  for (const k of TEXT_FIELDS) {
-    if (typeof t.box[k] === 'number') {
-      p[k] = t.box[k];
-    }
-  }
-  if (typeof t.box.fontPath === 'string' && t.box.fontPath) {
-    p.fontPath = t.box.fontPath;
-  }
-  return p;
-}
-
-/**
- * Put a lifted text box back, unchanged in size (Matt, 2026-12-02: text doesn't change size), in
- * the box rescale.planTexts gave it.
- */
-async function putBack(t: DrawingText, box: LabelBox): Promise<boolean> {
-  if (t.label) {
-    return insertLabel(t.text, box);
-  }
-  const rect = box.rect;
-  const res: any = await PluginNoteAPI.insertText(textPayload(t, rect));
-  const done = !!ok(res);
-  log('text.putBack', {text: t.text, rect, done, error: res && res.error});
-  return done;
-}
-
-export type KeepTextResult = {result: ResizeResult | 'lift' | 'tiny' | 'crowded' | 'stuck'; texts: number; back: number; stuckOn?: string};
-
-/**
- * Resize the drawing by `factor` (pageScale.resizeDrawing) without resizing any text: each text box
- * is lifted off first and put back at its own size afterwards. The lasso resize scales a text
- * box's font with it, and in 0.6.0 shrinking labels from 30 to about 18 crashed the note app.
- * Line widths scale with the drawing (Matt, 2026-12-02: setting each one back, a step per line,
- * was too much; 0.7.0 did it with modifyLassoGeometry).
- */
-export async function resizeKeepingText(path: string, page: number, pageWidth: number, fromN: number, toN: number): Promise<KeepTextResult> {
-  const t = Date.now();
-  const factor = fromN / toN;
-  const drawing = await readDrawing(path, page, pageWidth);
-  const texts = drawing.texts;
-  // Check first, so a scale the page can't take changes nothing, not even the Undo history.
-  const check = checkScale(drawing, fromN, toN, pageWidth);
-  if (check !== 'ok') {
-    log('page.keepText', {factor, texts: texts.length, check, result: 'refused'});
-    return {result: check === 'current' ? 'empty' : check, texts: texts.length, back: texts.length};
-  }
-  const lifted: DrawingText[] = [];
-  let result: ResizeResult | 'lift' = 'lift';
-  let move: Move | null = null;
-  let shown: Drawing | null = null;
-  try {
-    // Text with ink across it first: if the lasso can't take it alone, nothing has changed yet.
-    const crossed = new Set(crossedTexts(drawing.marks, texts.map(x => x.rect)));
-    const all: DrawingText[] = texts;
-    const order = [...all.filter((_, i) => crossed.has(i)), ...all.filter((_, i) => !crossed.has(i))];
-    for (const x of order) {
-      if (!(await liftText(path, page, x, drawing.marks))) {
-        const back = await putAllBack(lifted, null, pageWidth, null);
-        log('page.keepText', {factor, texts: texts.length, lifted: lifted.length, back, result, stuckOn: x.text, ms: Date.now() - t});
-        // The text not yet lifted never left the page.
-        return {result, texts: texts.length, back: back + texts.length - lifted.length, stuckOn: x.text};
-      }
-      lifted.push(x);
-    }
-    const r = await resizeDrawing(factor, path, page, pageWidth, drawing.ink);
-    result = r.result;
-    if (r.result === 'resized' && r.from) {
-      // Where the lines went, as the page shows it, not as predicted.
-      move = r.before && r.after ? measuredMove(r.before, r.after, factor) : moveAbout(ORIGIN.x, ORIGIN.y, factor);
-      shown = await readDrawing(path, page, pageWidth);
-    }
-  } catch (e) {
-    log('text.keep.throw', errorText(e));
-  }
-  const back = await putAllBack(lifted, move, pageWidth, shown);
-  log('page.keepText', {factor, texts: texts.length, lifted: lifted.length, back, result, move, ms: Date.now() - t});
-  return {result, texts: texts.length, back};
-}
-
-/**
- * Put the lifted text back as rescale.planTexts plans it, with the page as it shows now (`shown`):
- * each label beside its line as found there, clear of the ink there.
- */
-async function putAllBack(lifted: DrawingText[], m: Move | null, pageWidth: number, shown: Drawing | null): Promise<number> {
-  const lines = shown ? shown.lines : [];
-  const lineOf = (t: PlanText) => {
-    if (!m || !t.line) {
-      return null;
-    }
-    const predicted = moveSeg(t.line, m);
-    const j = findSeg(predicted, lines);
-    return j >= 0 ? lines[j] : predicted;
-  };
-  const plan = planTexts(lifted, m, pageWidth, shown ? shown.marks : [], lineOf);
-  log('text.plan', {boxes: plan.map((p, i) => ({text: lifted[i].text, rect: p.box.rect, side: p.box.side, clear: p.clear}))});
-  let back = 0;
-  for (let i = 0; i < lifted.length; i++) {
-    if (await putBack(lifted[i], plan[i].box)) {
-      back++;
-    }
-  }
-  return back;
 }

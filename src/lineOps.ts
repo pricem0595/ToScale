@@ -150,15 +150,15 @@ export async function awaitLine(path: string, page: number, start: Point, end: P
 }
 
 /**
- * Move the selected line's end point. modifyLassoGeometry goes through the editor, so one Nomad
- * Undo restores the original and earlier history survives. The page-data writes
- * (modifyPageElements, deletePageElements) resize too but break Undo, so they are never used.
+ * Set the selected line's two points (either end can move: Set length keeps the end on a fixed
+ * line). modifyLassoGeometry goes through the editor, so one Nomad Undo restores the original and
+ * earlier history survives. The page-data writes (modifyPageElements, deletePageElements) resize
+ * too but break Undo, so they are never used.
  */
-export async function setLineEnd(geometry: any, end: Point): Promise<boolean> {
-  const start = geometry.points[0];
+export async function setLinePoints(geometry: any, start: Point, end: Point): Promise<boolean> {
   const res: any = await PluginCommAPI.modifyLassoGeometry({...geometry, points: [start, end]});
   const done = !!(res && res.success && res.result);
-  log('setLineEnd', {start, end, done, error: res && res.error});
+  log('setLinePoints', {start, end, done, error: res && res.error});
   if (!done) {
     // The modify closes the lasso when it succeeds; on failure, don't leave a lasso box behind.
     await PluginCommAPI.setLassoBoxState(2);

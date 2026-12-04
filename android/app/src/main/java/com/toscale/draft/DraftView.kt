@@ -46,8 +46,11 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
     /** Directions within this many degrees of a multiple of 45 snap onto it. */
     var snapDeg = 4.0
 
-    /** Ends of the page's straight lines, as x, y pairs in page px: starts and ends snap to them. */
-    var pageEnds = DoubleArray(0)
+    /**
+     * The page's straight lines, as x0, y0, x1, y1 in turn, in page px: starts and ends snap to their
+     * ends, or onto them anywhere along.
+     */
+    var pageSegs = DoubleArray(0)
 
     /** The drawing area: lines start left of [areaRight] and above [areaBottom], and stay inside. */
     var areaRight = 1305
@@ -102,6 +105,9 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
     private var endSnapped = false
     private var angleSnapped = false
     private var lengthSnapped = false
+    /** The start or the end is on a line (not at its end). */
+    private var startOnLine = false
+    private var endOnLine = false
 
     /** The end the new end lines up with (straight across, down or at 45°), or null. */
     private var alignedTo: DoubleArray? = null
@@ -165,8 +171,11 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                 active = true
                 moves = 0
                 t0 = SystemClock.uptimeMillis()
-                val snap = nearestEnd(sx, sy, null)
+                val end = nearestEnd(sx, sy, null)
+                val on = if (end == null) nearestOnLine(sx, sy, false) else null
+                val snap = end ?: on
                 startSnapped = snap != null
+                startOnLine = on != null
                 x0 = snap?.get(0) ?: Math.round(sx).toDouble()
                 y0 = snap?.get(1) ?: Math.round(sy).toDouble()
                 aim(sx, sy)
@@ -196,17 +205,72 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         return true
     }
 
-    /** Calls [f] with every end there is to snap to: the page's lines' and this session's. */
-    private inline fun eachEnd(f: (Double, Double) -> Unit) {
+    /** Calls [f] with every line there is to snap to, x0 y0 x1 y1: the page's and this session's. */
+    private inline fun eachSeg(f: (Double, Double, Double, Double) -> Unit) {
         var i = 0
-        while (i + 1 < pageEnds.size) {
-            f(pageEnds[i], pageEnds[i + 1])
-            i += 2
+        while (i + 3 < pageSegs.size) {
+            f(pageSegs[i], pageSegs[i + 1], pageSegs[i + 2], pageSegs[i + 3])
+            i += 4
         }
-        for (l in drawn) {
-            f(l[0], l[1])
-            f(l[2], l[3])
+        for (l in drawn) f(l[0], l[1], l[2], l[3])
+    }
+
+    /** Calls [f] with every end there is to snap to. */
+    private inline fun eachEnd(f: (Double, Double) -> Unit) {
+        eachSeg { ax, ay, bx, by ->
+            f(ax, ay)
+            f(bx, by)
         }
+    }
+
+    /**
+     * The nearest point on a line within [SNAP_PX] of (x, y), to the nearest pixel; null if none.
+     * For an end ([awayFromStart]), points within [MIN_LINE_PX] of the start are skipped.
+     */
+    private fun nearestOnLine(x: Double, y: Double, awayFromStart: Boolean): DoubleArray? {
+        var best: DoubleArray? = null
+        var bestD = SNAP_PX
+        eachSeg { ax, ay, bx, by ->
+            val dx = bx - ax
+            val dy = by - ay
+            val len2 = dx * dx + dy * dy
+            val t = if (len2 > 0) ((x - ax) * dx + (y - ay) * dy) / len2 else 0.0
+            val px = ax + t.coerceIn(0.0, 1.0) * dx
+            val py = ay + t.coerceIn(0.0, 1.0) * dy
+            val d = hypot(px - x, py - y)
+            if (d <= bestD && (!awayFromStart || hypot(px - x0, py - y0) >= MIN_LINE_PX)) {
+                bestD = d
+                best = doubleArrayOf(Math.round(px).toDouble(), Math.round(py).toDouble())
+            }
+        }
+        return best
+    }
+
+    /**
+     * Along the direction (ux, uy) from the start, the length at which the line crosses another
+     * line, within [SNAP_PX] of [reach]: so a wall drawn straight across ends exactly on the wall it
+     * meets. -1 if none.
+     */
+    private fun crossLength(ux: Double, uy: Double, reach: Double): Double {
+        var best = -1.0
+        var bestD = SNAP_PX
+        eachSeg { ax, ay, bx, by ->
+            val dx = bx - ax
+            val dy = by - ay
+            val den = ux * dy - uy * dx
+            if (abs(den) > 1e-9) {
+                val qx = ax - x0
+                val qy = ay - y0
+                val t = (qx * dy - qy * dx) / den
+                val sAlong = (qx * uy - qy * ux) / den
+                val d = abs(t - reach)
+                if (sAlong >= 0.0 && sAlong <= 1.0 && t >= MIN_LINE_PX && d <= bestD) {
+                    bestD = d
+                    best = t
+                }
+            }
+        }
+        return best
     }
 
     /** An end within [SNAP_PX] of (x, y), nearest first, skipping [not]; null if none. */
@@ -259,14 +323,16 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
 
     /**
      * Sets the end for a pen at (x, y), first match wins: onto a line end within reach; along a
-     * 45°-step direction to where it lines up with another end; or along the pen's direction
-     * (snapped to 45° steps when close) at a whole number of length steps. The end is a whole
-     * pixel, rounded away from the start as ToScale's Set does, so 45° lines stay at 45°.
+     * 45°-step direction, where it crosses another line, then where it lines up with another end;
+     * off those directions, onto the nearest point of a line within reach; else along the pen's
+     * direction (snapped to 45° steps when close) at a whole number of length steps. The end is a
+     * whole pixel, rounded away from the start as ToScale's Set does, so 45° lines stay at 45°.
      */
     private fun aim(rx: Double, ry: Double) {
         val x = rx.coerceIn(0.0, areaRight - 1.0)
         val y = ry.coerceIn(0.0, areaBottom - 1.0)
         alignedTo = null
+        endOnLine = false
         val end = nearestEnd(x, y, doubleArrayOf(x0, y0))
         if (end != null && hypot(end[0] - x0, end[1] - y0) >= MIN_LINE_PX) {
             endSnapped = true
@@ -298,6 +364,15 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         val uy = sin(rad)
         lengthSnapped = false
         if (angleSnapped) {
+            val c = crossLength(ux, uy, dx * ux + dy * uy)
+            if (c > 0 && inside(x0 + roundAway(ux * c), y0 + roundAway(uy * c))) {
+                endSnapped = true
+                endOnLine = true
+                x1 = x0 + roundAway(ux * c)
+                y1 = y0 + roundAway(uy * c)
+                value = toValue(hypot(x1 - x0, y1 - y0))
+                return
+            }
             val t = alignedLength(ux, uy, dx * ux + dy * uy)
             if (t > 0 && inside(x0 + roundAway(ux * t), y0 + roundAway(uy * t))) {
                 x1 = x0 + roundAway(ux * t)
@@ -306,6 +381,16 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                 return
             }
             alignedTo = null
+        } else {
+            val on = nearestOnLine(x, y, true)
+            if (on != null) {
+                endSnapped = true
+                endOnLine = true
+                x1 = on[0]
+                y1 = on[1]
+                value = toValue(hypot(x1 - x0, y1 - y0))
+                return
+            }
         }
         var lengthPx = len
         value = toValue(len)
@@ -368,6 +453,8 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         map.putBoolean("angleSnapped", angleSnapped)
         map.putBoolean("lengthSnapped", lengthSnapped)
         map.putBoolean("aligned", alignedTo != null)
+        map.putBoolean("startOnLine", startOnLine)
+        map.putBoolean("endOnLine", endOnLine)
         map.putInt("moves", moves)
         map.putDouble("ms", (SystemClock.uptimeMillis() - t0).toDouble())
         reactContext

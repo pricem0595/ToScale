@@ -2,11 +2,10 @@
 import type {CardSide, Unit} from './geometry';
 import type {PageLine} from './lineOps';
 import type {Rect} from './pageLayout';
-import type {ScaleCheck} from './rescale';
 
 /**
- * The open page, for the settings card. scaleN and origN (the scale it started at) are null when
- * the page has no scale note yet: it is at the default, and started there.
+ * The open page, for the settings card. scaleN is null when the page has no scale note yet
+ * (ToScale hasn't used it): it is at the scale last picked, and can always change.
  */
 export type Sheet = {
   path: string;
@@ -14,13 +13,8 @@ export type Sheet = {
   width: number;
   scaleN: number | null;
   noteRect: Rect | null;
-  /**
-   * Which scales the page can take (rescale.ts): the presets, plus a custom one once it has been
-   * checked; null while they're being worked out.
-   */
-  checks: Record<number, ScaleCheck> | null;
-  /** Text that ink runs through, which stops every rescale. */
-  stuck: string | null;
+  /** Nothing is drawn on the page, so a used page's scale can change; null while that's checked. */
+  empty: boolean | null;
 };
 
 /** A page that has been read, as opposed to loading, denied or none. */
@@ -36,7 +30,8 @@ export type DraftView = {
   scaleN: number;
   pxPerMm: number;
   step: number;
-  ends: number[];
+  /** The page's straight lines, as x0, y0, x1, y1 in turn: Draft snaps onto them. */
+  segs: number[];
   inkWidth: number;
 };
 
@@ -50,6 +45,8 @@ export type ViewState = {
   /** Increments for each new prompt, so the keypad starts empty. */
   promptId: number;
   line: PageLine | null;
+  /** Set length keeps the line's end (on a fixed line) and moves its start; else the reverse. */
+  keepEnd: boolean;
   /** Fixed when the prompt opens, so the card and Set always agree. */
   unit: Unit;
   scaleN: number;
@@ -71,6 +68,7 @@ let state: ViewState = {
   mode: 'idle',
   promptId: 0,
   line: null,
+  keepEnd: false,
   unit: 'ftin',
   scaleN: 1,
   pinned: false,

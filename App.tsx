@@ -12,7 +12,18 @@ import {PixelRatio, Pressable, StyleSheet, Text, View, requireNativeComponent} f
 import {PluginManager} from 'sn-plugin-lib';
 import {distance, formatLength, pxPerMm, pxToLength} from './src/geometry';
 import {stepText} from './src/draft';
-import {cancel, changePageScale, changePageScaleCustom, closeDraft, closeSettings, convertPageLabels, dismissMessage, submit, toggleDraftLabels} from './src/flow';
+import {
+  cancel,
+  changePageScale,
+  changePageScaleCustom,
+  closeDraft,
+  closeSettings,
+  convertPageLabels,
+  dismissMessage,
+  setEnabled,
+  submit,
+  toggleDraftLabels,
+} from './src/flow';
 import type {LabelKind} from './src/labels';
 import {EMPTY_ENTRY, KEY_BACK, KEY_FT, entryText, pressKey} from './src/keypad';
 import {SCALE_PRESETS, Settings, customScale, scaleText} from './src/settings';
@@ -130,14 +141,11 @@ function Chip({label, on, onPress, wide, disabled}: ChipProps) {
 
 const change = (patch: Partial<Settings>) => updateSettings(x => ({...x, ...patch}));
 
-/** Which scale the Custom keypad is setting. */
-type CustomFor = 'page' | 'default';
-
 /**
- * The Custom button's keypad: type N for 1:N. For the page, the scale is checked against the
- * drawing like the presets, and a refusal says why on the info line. ✕ goes back to the settings.
+ * The Custom button's keypad: type N for 1:N, for the page. A refusal says why on the info line.
+ * ✕ goes back to the settings.
  */
-function CustomScaleCard({target, onDone}: {target: CustomFor; onDone: () => void}) {
+function CustomScaleCard({onDone}: {onDone: () => void}) {
   const [entry, setEntry] = useState(EMPTY_ENTRY);
   const [error, setError] = useState<string | null>(null);
   const press = (key: string) => {
@@ -152,11 +160,6 @@ function CustomScaleCard({target, onDone}: {target: CustomFor; onDone: () => voi
     const n = customScale(entry.rest);
     if (n === null) {
       setError('Not a scale');
-      return;
-    }
-    if (target === 'default') {
-      change({defaultScaleN: n});
-      onDone();
       return;
     }
     const refused = changePageScaleCustom(n);
@@ -175,7 +178,7 @@ function CustomScaleCard({target, onDone}: {target: CustomFor; onDone: () => voi
         <CloseButton onPress={onDone} />
       </View>
       <Text style={[styles.info, error ? styles.error : null]} numberOfLines={1}>
-        {error || (target === 'page' ? 'custom scale for this page' : 'custom default for new pages')}
+        {error || 'custom scale for this page'}
       </Text>
       <Keypad withFt={false} onKey={press} onSet={set} />
     </View>
@@ -185,16 +188,17 @@ function CustomScaleCard({target, onDone}: {target: CustomFor; onDone: () => voi
 function SettingsCard() {
   const {sheet} = useSyncExternalStore(store.subscribe, store.get);
   const settings = useSyncExternalStore(settingsStore.subscribe, settingsStore.get);
-  const [custom, setCustom] = useState<CustomFor | null>(null);
+  const [custom, setCustom] = useState(false);
 
-  const def = settings.defaultScaleN;
-  // A page without a scale note is at the default; the grid stays the same size while it loads.
+  // A page ToScale hasn't used yet (no scale note) is at the scale last picked, which new pages
+  // start at too: one scale setting, no separate default (Matt, 2026-12-04). The grid stays the
+  // same size while the page loads.
   const ready = isSheet(sheet);
-  const page = ready ? sheet.scaleN ?? def : null;
-  // A scale is offered only if the page can take it (Matt, 2026-12-02), worked out from the
-  // drawing when the card opens (rescale.checkScale).
-  const checks = ready ? sheet.checks : null;
-  const usable = (n: number) => !!checks && (checks[n] === 'ok' || checks[n] === 'current');
+  const used = ready && sheet.scaleN !== null;
+  const page = ready ? sheet.scaleN ?? settings.defaultScaleN : null;
+  // Once ToScale has used the page, its scale changes only while nothing is drawn on it (no
+  // rescaling); until then it always can.
+  const canChange = ready && (!used || sheet.empty === true);
   const pageCaption =
     sheet === 'loading'
       ? 'Reading the page…'
@@ -202,24 +206,21 @@ function SettingsCard() {
         ? NO_PERMISSION
         : sheet === null
           ? 'Open a note page to set its scale.'
-          : !checks
-            ? 'Checking which scales this page can take…'
-            : sheet.stuck !== null
-              ? `A line runs through the text "${sheet.stuck}", so it can't be lifted off to resize the page. ` +
-                'Move one of them clear to change the scale.'
-              : 'Greyed-out scales would run the drawing off the page, or put text on a line or another label. ' +
-                'Picking one resizes the drawing; text keeps its size, and Undo steps back through it.';
+          : used && sheet.empty === null
+            ? 'Checking the page…'
+            : canChange
+              ? 'New pages start at this scale too. A page keeps its scale once ToScale draws on it.'
+              : `ToScale has drawn on this page, so it stays at ${scaleText(page ?? settings.defaultScaleN)}. Start a new page for another scale.`;
 
-  // Every step is an editor edit, so Undo works and no warning is needed (0.6.2).
-  const rescale = (n: number) => {
-    if (n !== page) {
+  const setPage = (n: number) => {
+    if (canChange) {
       changePageScale(n);
     }
   };
   const convert = (to: LabelKind) => convertPageLabels(to);
 
   if (custom) {
-    return <CustomScaleCard target={custom} onDone={() => setCustom(null)} />;
+    return <CustomScaleCard onDone={() => setCustom(false)} />;
   }
   // The Custom chip shows a scale that isn't a preset (a custom one, or an old preset like 1:20),
   // black like a chosen preset; tapping it still opens the keypad.
@@ -235,32 +236,30 @@ function SettingsCard() {
         <CloseButton onPress={closeSettings} />
       </View>
 
+      <View style={styles.settingRow}>
+        <Text style={styles.rowLabel}>Active</Text>
+        <Chip label="On" on={settings.enabled} onPress={() => setEnabled(true)} />
+        <Chip label="Off" on={!settings.enabled} onPress={() => setEnabled(false)} />
+      </View>
+      <Text style={styles.caption}>
+        {settings.enabled
+          ? 'After each lasso, the lasso menu offers only the ToScale buttons that fit the line.'
+          : 'ToScale is off: Draft and the lasso buttons are hidden, and nothing of ToScale runs while you write. Turn it on here.'}
+      </Text>
+
       <Text style={styles.section}>Scale for this page</Text>
       <View style={styles.grid}>
         {SCALE_PRESETS.map(n => (
-          <Chip key={n} label={scaleText(n)} on={page === n} disabled={!usable(n)} onPress={() => rescale(n)} />
+          <Chip key={n} label={scaleText(n)} on={page === n} disabled={!canChange && page !== n} onPress={() => setPage(n)} />
         ))}
-        {customChip(page, () => setCustom('page'), !checks || !isSheet(sheet) || sheet.stuck !== null)}
+        {customChip(page, () => setCustom(true), !canChange)}
       </View>
       <Text style={styles.caption}>{pageCaption}</Text>
-
-      <Text style={styles.section}>Default scale, for new pages</Text>
-      <View style={styles.grid}>
-        {SCALE_PRESETS.map(n => (
-          <Chip key={n} label={scaleText(n)} on={def === n} onPress={() => change({defaultScaleN: n})} />
-        ))}
-        {customChip(def, () => setCustom('default'))}
-      </View>
 
       <View style={styles.settingRow}>
         <Text style={styles.rowLabel}>Units</Text>
         <Chip label="ft + in" on={settings.unit === 'ftin'} onPress={() => change({unit: 'ftin'})} />
         <Chip label="mm" on={settings.unit === 'mm'} onPress={() => change({unit: 'mm'})} />
-      </View>
-      <View style={styles.settingRow}>
-        <Text style={styles.rowLabel}>Prompt after a snapped line</Text>
-        <Chip label="On" on={settings.autoPrompt} onPress={() => change({autoPrompt: true})} />
-        <Chip label="Off" on={!settings.autoPrompt} onPress={() => change({autoPrompt: false})} />
       </View>
 
       <Text style={styles.section}>Convert labels to</Text>
@@ -300,7 +299,7 @@ const DraftCanvas = memo(function DraftCanvas({v}: {v: DraftView}) {
       scaleN={v.scaleN}
       pxPerMm={v.pxPerMm}
       step={v.step}
-      ends={v.ends}
+      segs={v.segs}
       inkWidth={v.inkWidth}
       areaRight={TOOLBAR_LEFT}
       areaBottom={BAR_TOP}

@@ -70,52 +70,7 @@ export function findScaleNote(texts: TextBoxInfo[]): {scaleN: number; rect: Rect
   return null;
 }
 
-/** The drawing's box after resizing by `factor` about the template's origin. */
-export function scaledRect(r: Rect, factor: number): Rect {
-  return scaledAbout(r, ORIGIN.x, ORIGIN.y, factor);
-}
-
-/** A box scaled by `factor` about the point (ox, oy): where a drawing's contents end up. */
-export function scaledAbout(r: Rect, ox: number, oy: number, factor: number): Rect {
-  return {
-    left: Math.round(ox + (r.left - ox) * factor),
-    top: Math.round(oy + (r.top - oy) * factor),
-    right: Math.round(ox + (r.right - ox) * factor),
-    bottom: Math.round(oy + (r.bottom - oy) * factor),
-  };
-}
-
-/**
- * Whether two boxes match, within rounding: 3 px plus 1% of the expected size, plus `factor` px
- * for a box that was resized by that factor. The page reports whole pixels, so the half-pixel it
- * rounded away before a resize comes back multiplied: a tiny drawing grown ×4.8 landed 4 px from
- * its whole-pixel prediction (0.6.5), and was wrongly called unconfirmed.
- */
-export function nearRect(a: Rect, b: Rect, factor = 0): boolean {
-  const tx = 3 + factor + 0.01 * Math.abs(b.right - b.left);
-  const ty = 3 + factor + 0.01 * Math.abs(b.bottom - b.top);
-  return (
-    Math.abs(a.left - b.left) <= tx &&
-    Math.abs(a.right - b.right) <= tx &&
-    Math.abs(a.top - b.top) <= ty &&
-    Math.abs(a.bottom - b.bottom) <= ty
-  );
-}
-
 /** Whether a box fits the drawing area: on the page, left of the toolbar, above the bar. */
 export function fitsDrawingArea(r: Rect): boolean {
   return r.left >= 0 && r.top >= 0 && r.right <= TOOLBAR_LEFT && r.bottom <= BAR_TOP;
-}
-
-/**
- * Whether the drawing (`ink`: its lines' and strokes' extent) still fits the drawing area once
- * resized by `factor` about the origin, allowing for line widths, which scale too. Judged by the
- * ink and not the lasso box: that box is at least 180 px square and centred, so round a small
- * drawing near the origin it reaches past the origin, and would run off the page when grown
- * though the lines fit.
- */
-export function contentFits(ink: Rect, factor: number): boolean {
-  const r = scaledAbout(ink, ORIGIN.x, ORIGIN.y, factor);
-  const pad = Math.max(6, 3 * factor);
-  return fitsDrawingArea({left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad});
 }

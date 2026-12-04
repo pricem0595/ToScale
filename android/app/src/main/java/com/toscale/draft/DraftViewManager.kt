@@ -36,9 +36,9 @@ class DraftViewManager : SimpleViewManager<DraftView>() {
         view.snapDeg = value
     }
 
-    @ReactProp(name = "ends")
-    fun setEnds(view: DraftView, value: ReadableArray?) {
-        view.pageEnds = if (value == null) DoubleArray(0) else DoubleArray(value.size()) { value.getDouble(it) }
+    @ReactProp(name = "segs")
+    fun setSegs(view: DraftView, value: ReadableArray?) {
+        view.pageSegs = if (value == null) DoubleArray(0) else DoubleArray(value.size()) { value.getDouble(it) }
     }
 
     @ReactProp(name = "areaRight", defaultInt = 1305)

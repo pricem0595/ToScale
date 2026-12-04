@@ -28,9 +28,10 @@ export const settingsStore = {
 };
 
 function summary(s: Settings) {
-  return {unit: s.unit, defaultScaleN: s.defaultScaleN, autoPrompt: s.autoPrompt, draftLabels: s.draftLabels};
+  return {unit: s.unit, defaultScaleN: s.defaultScaleN, draftLabels: s.draftLabels, enabled: s.enabled};
 }
 
+/** Resolves once the settings file has been read (or found missing or broken). */
 export async function loadSettings() {
   try {
     const dir = await PluginManager.getPluginDirPath();

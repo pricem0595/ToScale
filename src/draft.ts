@@ -3,7 +3,7 @@
  * Native or SDK imports. The drawing itself is native (android/.../draft/DraftView.kt).
  */
 import {Point, Unit, lengthToPx} from './geometry';
-import type {Seg} from './rescale';
+import type {Seg} from './drawing';
 
 /** Length steps a drafted line snaps to, smallest first: inches for ft + in, mm for mm. */
 export const STEPS_IN = [0.25, 0.5, 1, 2, 3, 6, 12];
@@ -29,8 +29,11 @@ export function stepText(step: number, unit: Unit): string {
   return `${step === 0.25 ? '¼' : step === 0.5 ? '½' : step} in`;
 }
 
-/** The ends of the page's straight lines as x, y pairs, for DraftView to snap to. */
-export function endsOf(lines: Seg[]): number[] {
+/**
+ * The page's straight lines as x0, y0, x1, y1 in turn, for DraftView to snap to: their ends, and
+ * anywhere along them.
+ */
+export function segsOf(lines: Seg[]): number[] {
   return lines.flatMap(l => [l.start.x, l.start.y, l.end.x, l.end.y]);
 }
 

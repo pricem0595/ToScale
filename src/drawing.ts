@@ -1,29 +1,12 @@
 /**
- * Which scales a page can be changed to, and where its text goes when it is. Matt, 2026-12-02:
- * the settings grey out a scale only when the page can't take it. It's pure, and the
- * same functions that predict a rescale place the text when one is done.
- *
- * A rescale (labelOps.resizeKeepingText) lifts every text box off the drawing, lassoes everything
- * left and resizes the lasso box about the template's origin (pageLayout.ORIGIN; line widths scale
- * with it), then puts
- * each text box back at its own size: a label beside its line where the page shows it now, other
- * text centred where the drawing moved it.
- *
- * Where the lines land is measured, not predicted. The note app's mapping is close to exact but
- * not always: once (0.6.8, page 13, ×2) lines came out 8 px from the prediction and ×2.03 wide.
- *
- * A page can't take a scale when:
- * - 'nofit': the drawing, resized about the origin, would run off the page, under the toolbar or
- *   under the bottom bar (pageLayout.contentFits; pageScale.resizeDrawing refuses it then);
- * - 'tiny': a line would come out shorter than ToScale draws one (MIN_LINE_PX);
- * - 'crowded': a label would find no clear spot beside its line (planTexts), other text would
- *   land on ink or overlap more than it does now. A lasso on a text box that ink runs through takes
- *   the ink and not the text (0.6.3, page 6 at 1:100), so that page could never be rescaled again;
- * - 'stuck': ink already runs through a text box, so it can't be lifted off for any scale.
+ * The page's drawing as ToScale reads it (labelOps.readDrawing): its straight lines, all its ink as
+ * segments, and its text boxes, each ToScale label matched to its line. Pure functions only: where
+ * a label goes so it stays clear of ink and other labels, which label belongs to which line, and
+ * the part of a text box a lasso can take without catching ink.
  */
-import {MIN_LINE_PX, Point, pxPerMm} from './geometry';
+import {Point, pxPerMm} from './geometry';
 import {ALIGN, LABEL_H, LabelBox, LabelSide, isLabelOf, labelWidth, parseLabel, placeLabel, placeLabelClear, refitLabel} from './labels';
-import {BAR_TOP, ORIGIN, Rect, TOOLBAR_LEFT, contentFits, fitsDrawingArea} from './pageLayout';
+import {Rect, fitsDrawingArea} from './pageLayout';
 
 /** A stretch of ink: a line, or a piece of a shape or pen stroke, `w` px wide when known. */
 export type Seg = {start: Point; end: Point; w?: number};
@@ -38,56 +21,15 @@ export const PX_PER_PEN_WIDTH = 0.01;
 /** Ink width in page px from a penWidth or thickness, 0 when there's none. */
 export const inkPx = (penWidth: unknown): number => Math.max(0, Number(penWidth) || 0) * PX_PER_PEN_WIDTH;
 
-/** A text box in the drawing as a rescale sees it: a ToScale label (with its line), or other text. */
-export type PlanText = {text: string; rect: Rect; align: number; label: boolean; line: Seg | null};
+/** A text box in the drawing: a ToScale label (with its line), or other text. */
+export type PageText = {text: string; rect: Rect; align: number; label: boolean; line: Seg | null};
 
 /**
- * What a rescale works on. ink: the extent of everything but text. lines: the straight lines.
- * marks: all the ink as segments (lines, polygon sides, pen strokes), to tell what text touches.
+ * ink: the extent of everything but text, null on a page with no drawing. lines: the straight
+ * lines. marks: all the ink as segments (lines, polygon sides, pen strokes), to tell what text
+ * touches.
  */
-export type Drawing = {ink: Rect | null; lines: Seg[]; marks: Seg[]; texts: PlanText[]};
-
-/**
- * The note app's lasso box round the ink, centred on it and never under 180 × 180 however small
- * the drawing. Its padding was 7–15 px a side in twelve 0.6.x resizes (wider round thicker lines).
- * Not used to judge fit since 0.7.2 (pageLayout.contentFits); kept as the measured model, should
- * the note app turn out to refuse a lasso box resized off the page.
- */
-export const LASSO_PAD = 9;
-export const LASSO_PAD_MAX = 15;
-export const LASSO_MIN = 180;
-
-export function lassoBoxAround(ink: Rect, pad = LASSO_PAD): Rect {
-  const w = Math.max(LASSO_MIN, ink.right - ink.left + 2 * pad);
-  const h = Math.max(LASSO_MIN, ink.bottom - ink.top + 2 * pad);
-  const left = Math.round((ink.left + ink.right - w) / 2);
-  const top = Math.round((ink.top + ink.bottom - h) / 2);
-  return {left, top, right: left + w, bottom: top + h};
-}
-
-/** Where a point goes in a resize: x' = ax + sx·x, y' = ay + sy·y. */
-export type Move = {ax: number; sx: number; ay: number; sy: number};
-
-/** A resize by f about the point (ox, oy). */
-export const moveAbout = (ox: number, oy: number, f: number): Move => ({ax: ox * (1 - f), sx: f, ay: oy * (1 - f), sy: f});
-
-/**
- * The resize the page shows: the drawing's extent before and after it. An extent under 20 px
- * across (a single upright or flat line) can't measure the scale that way, so f stands in.
- */
-export function measuredMove(before: Rect, after: Rect, f: number): Move {
-  const bw = before.right - before.left;
-  const bh = before.bottom - before.top;
-  const sx = bw >= 20 ? (after.right - after.left) / bw : f;
-  const sy = bh >= 20 ? (after.bottom - after.top) / bh : f;
-  return {ax: after.left - sx * before.left, sx, ay: after.top - sy * before.top, sy};
-}
-
-export const movePoint = (p: Point, m: Move): Point => ({x: m.ax + m.sx * p.x, y: m.ay + m.sy * p.y});
-export const moveSeg = (s: Seg, m: Move): Seg =>
-  s.w === undefined
-    ? {start: movePoint(s.start, m), end: movePoint(s.end, m)}
-    : {start: movePoint(s.start, m), end: movePoint(s.end, m), w: s.w * Math.abs(m.sx)}; // widths scale too
+export type Drawing = {ink: Rect | null; lines: Seg[]; marks: Seg[]; texts: PageText[]};
 
 /**
  * Whether a stretch of ink reaches within `pad` px of a box, allowing for its width: the lasso
@@ -118,43 +60,14 @@ export function findSeg(s: Seg, lines: Seg[], tol = 6): number {
   return best;
 }
 
-/** Keep a box on the drawing area, moving it (not resizing it) if it would run off. */
-export function keepOnPage(r: Rect, pageWidth: number): Rect {
-  const w = r.right - r.left;
-  const h = r.bottom - r.top;
-  const left = Math.max(0, Math.min(r.left, Math.min(pageWidth, TOOLBAR_LEFT) - w));
-  const top = Math.max(0, Math.min(r.top, BAR_TOP - h));
-  return {left: Math.round(left), top: Math.round(top), right: Math.round(left + w), bottom: Math.round(top + h)};
-}
-
 const SIDE_OF_ALIGN: Record<number, LabelSide> = {0: 'right', 1: 'above', 2: 'left'};
 
 /** Where a label goes: beside its line, or (a stray label) refitted about its aligned edge. */
-export function labelBoxFor(t: PlanText, text: string, line: Seg | null, rect: Rect): LabelBox {
+export function labelBoxFor(t: PageText, text: string, line: Seg | null, rect: Rect): LabelBox {
   if (line) {
     return placeLabel(line.start, line.end, text);
   }
   return {rect: refitLabel(rect, t.align, text), align: t.align, side: SIDE_OF_ALIGN[t.align] ?? 'left'};
-}
-
-/**
- * Where a lifted text box goes back, at its own size (Matt: text doesn't change size). After a
- * move, a label goes beside its line (`line`, as the page shows it, else its line moved by `m`)
- * and other text keeps its box with the centre moved. Without one (the resize didn't happen),
- * where it was.
- */
-export function textBoxAfter(t: PlanText, m: Move | null, pageWidth: number, line: Seg | null = null): LabelBox {
-  if (!m) {
-    return {rect: t.rect, align: t.align, side: SIDE_OF_ALIGN[t.align] ?? 'left'};
-  }
-  const c = movePoint({x: (t.rect.left + t.rect.right) / 2, y: (t.rect.top + t.rect.bottom) / 2}, m);
-  const w = t.rect.right - t.rect.left;
-  const h = t.rect.bottom - t.rect.top;
-  const centred = {left: c.x - w / 2, top: c.y - h / 2, right: c.x + w / 2, bottom: c.y + h / 2};
-  const box: LabelBox = t.label
-    ? labelBoxFor(t, t.text, line ?? (t.line ? moveSeg(t.line, m) : null), centred)
-    : {rect: centred, align: t.align, side: SIDE_OF_ALIGN[t.align] ?? 'left'};
-  return {...box, rect: keepOnPage(box.rect, pageWidth)};
 }
 
 /** Whether a segment passes through a box grown by `pad` (Liang–Barsky clipping). */
@@ -190,30 +103,6 @@ export function segHitsRect(s: Seg, r: Rect, pad = 0): boolean {
   return true;
 }
 
-/**
- * The text boxes ink runs through. ToScale lassoes a text box 2 px inside its edge and ink reaches
- * a couple of px either side of its centre line, so `pad` 1 matches what blocks a lift. After a
- * move, `pad` 3 also keeps text from landing hard against a line.
- */
-export function crossedTexts(marks: Seg[], rects: Rect[], pad = 1): number[] {
-  return rects.map((r, i) => (marks.some(s => inkHits(s, r, pad)) ? i : -1)).filter(i => i >= 0);
-}
-
-/** Pairs of text boxes overlapping by more than 2 px both ways. */
-export function overlaps(rects: Rect[]): number {
-  let n = 0;
-  for (let i = 0; i < rects.length; i++) {
-    for (let j = i + 1; j < rects.length; j++) {
-      const a = rects[i];
-      const b = rects[j];
-      if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2) {
-        n++;
-      }
-    }
-  }
-  return n;
-}
-
 /** Whether two boxes overlap by more than 2 px both ways. */
 function overlap(a: Rect, b: Rect): boolean {
   return Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2;
@@ -226,96 +115,7 @@ export function clearOf(marks: Seg[], taken: Rect[]): (r: Rect) => boolean {
 
 export type Placed = {box: LabelBox; clear: boolean};
 
-/**
- * Where each text box goes back after the move `m`, at its own size: the plan the rescale check
- * judges and the rescale then follows. Other text first, centred where the drawing moved it;
- * then each label beside its line (`lineOf`: as the page shows it, or as predicted), at the first
- * spot clear of the ink (`marks`, after the move) and of the boxes placed before it. Without a
- * move, everything where it was. In the order of `texts`.
- */
-export function planTexts(
-  texts: PlanText[],
-  m: Move | null,
-  pageWidth: number,
-  marks: Seg[],
-  lineOf: (t: PlanText) => Seg | null,
-): Placed[] {
-  if (!m) {
-    return texts.map(t => ({box: textBoxAfter(t, null, pageWidth), clear: true}));
-  }
-  const out: (Placed | null)[] = texts.map(() => null);
-  const taken: Rect[] = [];
-  texts.forEach((t, i) => {
-    if (!t.label || !lineOf(t)) {
-      const box = textBoxAfter(t, m, pageWidth);
-      out[i] = {box, clear: !marks.some(s => inkHits(s, box.rect, 3))};
-      taken.push(box.rect);
-    }
-  });
-  texts.forEach((t, i) => {
-    const line = t.label ? lineOf(t) : null;
-    if (line) {
-      const p = spotFor(line, t.text, clearOf(marks, taken), marks);
-      out[i] = p;
-      taken.push(p.box.rect);
-    }
-  });
-  return out as Placed[];
-}
-
-/** The text ink runs through now, if any: while there is, no rescale can lift it off. */
-export function stuckText(d: Drawing): string | null {
-  const stuck = d.texts.find(t => !liftBox(t.rect, d.marks));
-  return stuck ? stuck.text : null;
-}
-
-export type ScaleCheck = 'current' | 'ok' | 'nofit' | 'tiny' | 'crowded' | 'stuck';
-
 const segLength = (s: Seg) => Math.hypot(s.end.x - s.start.x, s.end.y - s.start.y);
-
-/** Whether the page can go from 1:fromN to 1:toN (see the top of this file). */
-export function checkScale(d: Drawing, fromN: number, toN: number, pageWidth: number): ScaleCheck {
-  if (toN === fromN) {
-    return 'current';
-  }
-  if (stuckText(d) !== null) {
-    return 'stuck';
-  }
-  if (!d.ink) {
-    return 'ok'; // nothing to resize: the text stays where it is
-  }
-  const f = fromN / toN;
-  if (!contentFits(d.ink, f)) {
-    return 'nofit';
-  }
-  if (d.lines.some(l => segLength(l) * f < MIN_LINE_PX)) {
-    return 'tiny';
-  }
-  const plan = planAt(d, f, pageWidth);
-  // Other text keeps its place relative to the drawing, so it mustn't come to overlap more.
-  const others = d.texts.map((t, i) => (t.label && t.line ? null : i)).filter((i): i is number => i !== null);
-  const before = overlaps(others.map(i => d.texts[i].rect));
-  if (plan.some(p => !p.clear) || overlaps(others.map(i => plan[i].box.rect)) > before) {
-    return 'crowded';
-  }
-  return 'ok';
-}
-
-/** The check for every scale offered, keyed by N. */
-export function checkScales(d: Drawing, fromN: number, scales: number[], pageWidth: number): Record<number, ScaleCheck> {
-  const out: Record<number, ScaleCheck> = {};
-  for (const n of scales) {
-    out[n] = checkScale(d, fromN, n, pageWidth);
-  }
-  return out;
-}
-
-/** Where the page's text would go with the drawing at `f` times its size about the origin. */
-export function planAt(d: Drawing, f: number, pageWidth: number): Placed[] {
-  const m = moveAbout(ORIGIN.x, ORIGIN.y, f);
-  const marks = d.marks.map(s => moveSeg(s, m));
-  return planTexts(d.texts, m, pageWidth, marks, t => (t.line ? moveSeg(t.line, m) : null));
-}
 
 /** How far a box is from a segment: 0 when the segment crosses it. */
 export function rectSegDistance(r: Rect, s: Seg): number {
@@ -369,7 +169,7 @@ export function matchLabels(texts: {text: string; rect: Rect}[], lines: Seg[], s
       return false;
     }
     const want = (p.mm / scaleN) * ppm;
-    return Math.abs(segLength(l) - want) <= Math.max(4, want * 0.03); // lengths drift a little through rescales
+    return Math.abs(segLength(l) - want) <= Math.max(4, want * 0.03); // lengths drift a little: hand edits, the 0.1% insert stretch
   };
   const beside = (i: number, l: Seg) => isLabelOf(texts[i].rect, texts[i].text, l.start, l.end);
   const labels = texts.map((_, i) => i).filter(i => parsed[i]);
