@@ -1,9 +1,10 @@
 # ToScale
 
-A Supernote plugin for drawing to scale. Draft lines with each line's real-world length shown
-live as you draw, snapping to corners, walls, straight angles and whole lengths. Then fix the lines
-that should stay put and set exact lengths on the rest: lasso a line that meets a fixed line, type
-its length, and ToScale stretches it away from the fixed line and writes the dimension beside it.
+A Supernote plugin for drawing to scale. Draft lines, rectangles, polygons, circles and doors with
+their real-world size shown live as you draw, snapping to corners, midpoints, crossings, walls,
+straight angles and whole lengths, then offset and trim them. Fix the lines that should stay put
+and set exact lengths on the rest: lasso a line that meets a fixed line, type its length, and
+ToScale stretches it away from the fixed line and writes the dimension beside it.
 
 Made for the Supernote Nomad.
 
@@ -24,32 +25,68 @@ your Supernote.
 
 ## Draft mode
 
-Draw lines with their real-world length showing as you go, like a CAD line tool.
+Draw lines and shapes with their real-world size showing as you go, like a CAD drawing tool.
 
 1. In a note, open the toolbar's **Plugins** menu and tap **Draft**. A bar appears along the
-   bottom of the screen; the page stays visible.
-2. Put the pen down where the line starts and drag. A dashed line follows the pen, with its
-   length at the page's scale, for example `12ft 6in`.
-3. Lift the pen. The line goes into the note.
-4. Draw as many lines as you like, then tap **Done**.
+   bottom of the screen and Draft's own toolbar down the right-hand side; the page stays visible.
+2. Pick a tool in the toolbar (**Line** to start with).
+3. Put the pen down and drag. A dashed outline follows the pen, with its size at the page's scale,
+   for example `12ft 6in`. Lift the pen to keep it.
+4. Draw as much as you like, then tap **Done**. Everything you drew goes into the note then.
 
-While you drag, the line snaps:
+### Tools
+
+| Tool | What it does |
+| --- | --- |
+| **Line** | Drag from one end to the other. |
+| **Dashed** | A line written as short dashes, for overhangs and hidden edges. |
+| **Rect** | Drag from one corner to the opposite one. The size by the pen reads, for example, `11ft × 7ft 8in`. |
+| **Polygon** | Drag from the centre to a corner: equal sides. While Polygon is picked, a **sides** button in the bar steps through 3, 4, 5, 6 and 8 sides; the choice is remembered. |
+| **Circle** | Drag from the centre outwards. Its label reads, for example, `Ø3ft 8in`. |
+| **Door** | Start on the end of a wall and drag to the door's width. The door opens at 45° or 135° to the wall, at half the pen's width, with a dotted swing back to where it shuts. |
+| **Offset** | Press on a line or circle, then drag: a parallel copy (or a circle round the same centre), in the same pen, dashed if the original is. For wall thicknesses and setbacks. |
+| **Trim** | Tap a line to take out its part between the lines or circles that cross it, the lines that end on it, and where a door shuts on it. While the pen is down, the part that will go shows dotted. |
+
+**Undo**, below the tools, takes back the last line, shape or trim, with its label. It is grey when
+there is nothing to take back.
+
+### Snapping
+
+While you drag, ends, corners and centres snap:
 
 - **to line ends**: a line starting or ending near the end of another line joins it exactly, so
-  corners meet (a small ring shows it);
-- **onto lines**: a line starting or ending near any part of another line starts or ends exactly on
-  it, so a wall can start partway along another wall. A flat, upright or 45° line ends where it
-  crosses the line, keeping its angle;
+  corners meet (a small ring shows it). A circle's centre and its top, bottom, left and right
+  points count as ends;
+- **to midpoints**: the middle of a line (a small triangle shows it);
+- **to crossings**: where two lines, or a line and a circle, cross (a ring with a cross);
+- **onto lines and circles**: a line starting or ending near any part of another line or circle
+  starts or ends exactly on it, so a wall can start partway along another wall. A flat, upright or
+  45° line ends where it crosses the line, keeping its angle;
 - **into line with a corner**: a flat, upright or 45° line stops where it lines up with another
   line's end (a dotted guide shows which), so a rectangle's last corner lands under its first;
 - **to straight angles**: flat, upright and 45° when you're close to them; otherwise the label also
-  shows the angle;
-- **to whole lengths**: a step that suits the scale, shown in the bar (2 in at 1:150, 1 in at 1:48,
-  20 mm at 1:50).
+  shows the angle. A polygon turns in 15° steps when you're close to one;
+- **to whole lengths**: lengths, rectangle sides, polygon sides, diameters and offsets are whole
+  numbers of a step that suits the scale, shown in the bar as "snaps to …" (2 in at 1:150, 1 in at
+  1:48, 20 mm at 1:50). Snapping to a point wins over the step.
 
-Lines are drawn in the pen you have selected. Each one is a separate step for Undo. Tap
-**Labels on** in the bar to write each new line's length beside it; the choice is remembered. Only
-the pen's tip draws: a finger or the pen's eraser end doesn't.
+### Labels, pens and Undo in the note
+
+Tap **Labels on** in the bar to write the size of each new line or shape beside it; the choice is
+remembered. A rectangle is labelled on its top and left sides, a polygon on one side.
+
+Lines are drawn in the pen you have selected; dashes and a door's swing are drawn thinner. Only the
+pen's tip draws: a finger or the pen's eraser end doesn't.
+
+Nothing goes into the note until you tap **Done**, which reads **Finalizing** while ToScale writes.
+The labels go in first, then all the new lines and circles together; the page shows a lasso box
+for a moment while they are placed. In the note, one Undo takes back all the new lines and circles;
+after that, Undo takes back one label at a time, then the page's scale note if Draft wrote it,
+then the lines Trim shortened.
+
+Trim never deletes a line that was already on the page before you opened Draft: at **Done** it
+shortens it to its longest piece and rewrites its label, and draws the other pieces as new lines.
+So such a line can't be trimmed away whole.
 
 ## Fixed lines and exact lengths
 
@@ -170,7 +207,9 @@ create a note or add a page.
 ## Known limitations
 
 - Built and tested on the Nomad only. Lengths are calibrated to the Nomad's screen.
-- Only straight lines can be set or fixed; shapes, curves and pen strokes can't.
-- Draft mode draws straight lines only, and the page must not be zoomed while you draft.
+- Only straight lines can be set or fixed; circles, curves and pen strokes can't.
+- Draft draws straight lines and circles only (a door's swing is dotted), and the page must not be
+  zoomed while you draft.
+- Trim cuts lines, not circles or doors, nor dashed lines that were already on the page.
 - Setting a line's length moves only that line: a line that met its moving end no longer does.
 - A page's scale can't change once ToScale has drawn on it.
