@@ -8,10 +8,10 @@
  * @format
  */
 import React, {memo, useEffect, useState, useSyncExternalStore} from 'react';
-import {PixelRatio, Pressable, StyleSheet, Text, View, requireNativeComponent} from 'react-native';
+import {Image, PixelRatio, Pressable, StyleSheet, Text, View, requireNativeComponent} from 'react-native';
 import {PluginManager} from 'sn-plugin-lib';
 import {distance, formatLength, pxPerMm, pxToLength} from './src/geometry';
-import {stepText} from './src/draft';
+import {DraftTool, stepText} from './src/draft';
 import {
   cancel,
   changePageScale,
@@ -23,6 +23,7 @@ import {
   setEnabled,
   submit,
   toggleDraftLabels,
+  cycleDraftSides,
 } from './src/flow';
 import type {LabelKind} from './src/labels';
 import {EMPTY_ENTRY, KEY_BACK, KEY_FT, entryText, pressKey} from './src/keypad';
@@ -30,7 +31,7 @@ import {SCALE_PRESETS, Settings, customScale, scaleText} from './src/settings';
 import {settingsStore, updateSettings} from './src/settingsStore';
 import {BAR_TOP, TOOLBAR_LEFT} from './src/pageLayout';
 import {NO_PERMISSION} from './src/permissions';
-import {DraftView, isSheet, store} from './src/store';
+import {DraftLabel, DraftView, isSheet, store} from './src/store';
 
 // The prompt card at 75% of 0.6.1's size (Matt, 2026-12-02): keys about 5 mm tall on the Nomad.
 const KEY_W = 72;
@@ -290,16 +291,66 @@ const NativeDraftView: any = requireNativeComponent('ToScaleDraftView');
 /** The Nomad screen's height in px; the bar covers the bottom bar's strip below BAR_TOP. */
 const SCREEN_H = 1872;
 
-/** The native view, memoised on its props (made once per session), so bar updates never reach it. */
-const DraftCanvas = memo(function DraftCanvas({v}: {v: DraftView}) {
+/** The Nomad screen's width in px; the toolbar covers the note toolbar's strip right of TOOLBAR_LEFT. */
+const SCREEN_W = 1404;
+
+/** Draft's tools, top down. Icons are drawn at TOOL_ICON_PX, shown pixel for pixel. */
+const DRAFT_TOOLS: {tool: DraftTool; label: string; icon: number}[] = [
+  {tool: 'line', label: 'Line', icon: require('./assets/tool-line.png')},
+  {tool: 'dashed', label: 'Dashed', icon: require('./assets/tool-dashed.png')},
+  {tool: 'rect', label: 'Rect', icon: require('./assets/tool-rect.png')},
+  {tool: 'polygon', label: 'Polygon', icon: require('./assets/tool-polygon.png')},
+  {tool: 'circle', label: 'Circle', icon: require('./assets/tool-circle.png')},
+  {tool: 'door', label: 'Door', icon: require('./assets/tool-door.png')},
+  {tool: 'offset', label: 'Offset', icon: require('./assets/tool-offset.png')},
+  {tool: 'trim', label: 'Trim', icon: require('./assets/tool-trim.png')},
+];
+const TOOL_ICON_PX = 54;
+/**
+ * Each tool's box in screen px, framed when in use: the strip's width inside its 2 dp border, the
+ * note toolbar's spacing. The native view draws the frame and takes the taps (TOOL_RECTS), so a
+ * tool changes at once even while JS waits on the note.
+ */
+const TOOL_W = 92;
+const TOOL_H = 104;
+const TOOL_LEFT = 1310;
+const TOOL_TOP = 15;
+const TOOL_STEP = TOOL_H + 8;
+const TOOL_RECTS = DRAFT_TOOLS.flatMap((_, i) => [TOOL_LEFT, TOOL_TOP + i * TOOL_STEP, TOOL_LEFT + TOOL_W, TOOL_TOP + i * TOOL_STEP + TOOL_H]);
+
+/**
+ * Undo, under the tools past a rule, as the note toolbar keeps its Undo apart from its pens. The
+ * native view takes its taps and greys it while there's nothing to undo.
+ */
+const UNDO_TOP = TOOL_TOP + DRAFT_TOOLS.length * TOOL_STEP + 24;
+const UNDO_RECT = [TOOL_LEFT, UNDO_TOP, TOOL_LEFT + TOOL_W, UNDO_TOP + TOOL_H];
+const UNDO_ICON = require('./assets/tool-undo.png');
+
+/**
+ * The native view, memoised on its props (the view, made once per session; the session's labels,
+ * which it draws until Done writes them, and the old labels it paints over; the Polygon tool's side
+ * count; and the lock), so the bar's counts never reach it. Locked once Done is tapped: lines drawn
+ * then would not be written.
+ */
+const DraftCanvas = memo(function DraftCanvas({v, labels, masks, sides, locked}: {v: DraftView; labels: DraftLabel[]; masks: DraftLabel[]; sides: number; locked: boolean}) {
   return (
     <NativeDraftView
       style={StyleSheet.absoluteFill}
+      locked={locked}
+      sides={sides}
+      circles={v.circles}
+      labels={labels}
+      masks={masks}
+      toolRects={TOOL_RECTS}
+      undoRect={UNDO_RECT}
       unit={v.unit}
       scaleN={v.scaleN}
       pxPerMm={v.pxPerMm}
       step={v.step}
       segs={v.segs}
+      segW={v.segW}
+      segTrim={v.segTrim}
+      ends={v.ends}
       inkWidth={v.inkWidth}
       areaRight={TOOLBAR_LEFT}
       areaBottom={BAR_TOP}
@@ -317,11 +368,40 @@ function BarButton({label, onPress, on}: {label: string; onPress: () => void; on
   );
 }
 
+const noop = () => {};
+
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /**
- * Draft mode (0.9.0): the see-through native surface over the page, and a bar across the bottom
- * bar's strip, where nobody draws: Done, Labels, and the scale and length step.
+ * Draft's toolbar (0.11.0), over the note toolbar's strip, whose buttons don't reach the note while
+ * Draft's view is open: the tools' icons and names, and Undo. It takes no touches: the native view
+ * above it takes the taps and frames the tool in use, as the note toolbar frames its own.
+ */
+const DraftToolbar = memo(function DraftToolbar() {
+  const r = PixelRatio.get();
+  return (
+    <View pointerEvents="none" style={[styles.toolbar, {left: TOOLBAR_LEFT / r, width: (SCREEN_W - TOOLBAR_LEFT) / r, height: BAR_TOP / r}]}>
+      {DRAFT_TOOLS.map((t, i) => (
+        <View
+          key={t.tool}
+          style={[styles.tool, {left: (TOOL_LEFT - TOOLBAR_LEFT) / r, top: (TOOL_TOP + i * TOOL_STEP) / r, width: TOOL_W / r, height: TOOL_H / r}]}>
+          <Image source={t.icon} style={{width: TOOL_ICON_PX / r, height: TOOL_ICON_PX / r}} />
+          <Text style={styles.toolText}>{t.label}</Text>
+        </View>
+      ))}
+      <View style={[styles.toolRule, {left: (TOOL_LEFT + 16 - TOOLBAR_LEFT) / r, top: (UNDO_TOP - 16) / r, width: (TOOL_W - 32) / r, height: 2 / r}]} />
+      <View style={[styles.tool, {left: (TOOL_LEFT - TOOLBAR_LEFT) / r, top: UNDO_TOP / r, width: TOOL_W / r, height: TOOL_H / r}]}>
+        <Image source={UNDO_ICON} style={{width: TOOL_ICON_PX / r, height: TOOL_ICON_PX / r}} />
+        <Text style={styles.toolText}>Undo</Text>
+      </View>
+    </View>
+  );
+});
+
+/**
+ * Draft mode (0.9.0): the see-through native surface over the page, a bar across the bottom bar's
+ * strip, where nobody draws (Done, Labels, and the scale and length step), and a toolbar over the
+ * note toolbar's strip (0.11.0).
  */
 function DraftSurface() {
   const {draft} = useSyncExternalStore(store.subscribe, store.get);
@@ -331,15 +411,25 @@ function DraftSurface() {
   if (draft && draft.lines) {
     parts.push(plural(draft.lines, 'line'));
   }
+  if (draft && draft.circles) {
+    parts.push(plural(draft.circles, 'circle'));
+  }
+  if (draft && draft.trims) {
+    parts.push(plural(draft.trims, 'trim'));
+  }
   if (draft && draft.failed) {
     parts.push(`${draft.failed} not written`);
   }
+  const finalizing = !!(draft && draft.finalizing);
+  // The toolbar under the native view, which draws the tool frame over it and takes its taps.
   return (
     <View style={styles.draftRoot}>
-      {v ? <DraftCanvas v={v} /> : null}
+      <DraftToolbar />
+      {v && draft ? <DraftCanvas v={v} labels={draft.labels} masks={draft.masks} sides={settings.draftSides} locked={finalizing} /> : null}
       <View style={[styles.draftBar, {top: BAR_TOP / PixelRatio.get(), height: (SCREEN_H - BAR_TOP) / PixelRatio.get()}]}>
-        <BarButton label="Done" on onPress={closeDraft} />
-        <BarButton label={settings.draftLabels ? 'Labels on' : 'Labels off'} onPress={toggleDraftLabels} />
+        <BarButton label={finalizing ? 'Finalizing' : 'Done'} on onPress={closeDraft} />
+        <BarButton label={settings.draftLabels ? 'Labels on' : 'Labels off'} onPress={finalizing ? noop : toggleDraftLabels} />
+        {draft && draft.tool === 'polygon' ? <BarButton label={`${settings.draftSides} sides`} onPress={finalizing ? noop : cycleDraftSides} /> : null}
         <Text style={styles.barInfo} numberOfLines={1}>
           {parts.join(' · ')}
         </Text>
@@ -418,6 +508,18 @@ const styles = StyleSheet.create({
   barButton: {height: 40, minWidth: 110, marginRight: 8, paddingHorizontal: 10, borderColor: '#000000', borderWidth: 2, alignItems: 'center', justifyContent: 'center'},
   barButtonText: {fontSize: 20, color: '#000000'},
   barInfo: {flex: 1, fontSize: 18, color: '#000000', marginLeft: 6},
+  toolbar: {
+    position: 'absolute',
+    top: 0,
+    alignItems: 'center',
+    paddingTop: 8,
+    backgroundColor: '#ffffff',
+    borderLeftColor: '#000000',
+    borderLeftWidth: 2,
+  },
+  tool: {position: 'absolute', alignItems: 'center', justifyContent: 'center'},
+  toolRule: {position: 'absolute', backgroundColor: '#000000'},
+  toolText: {fontSize: 11, color: '#000000', marginTop: 1},
 });
 
 export default App;

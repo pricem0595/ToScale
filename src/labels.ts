@@ -99,7 +99,7 @@ export function convertLabel(text: string | null | undefined, to: LabelKind): st
  * The label box's width for its text at LABEL_FONT, generous so the text never wraps. Character
  * widths are the Nomad's sans font at 30 (the scale note "SCALE 1:48" is 152 px of ink).
  */
-const CHAR_W: Record<string, number> = {f: 10, t: 10, i: 8, n: 17, m: 26, ' ': 9, '.': 9};
+const CHAR_W: Record<string, number> = {f: 10, t: 10, i: 8, n: 17, m: 26, ' ': 9, '.': 9, 'Ø': 24};
 const DIGIT_W = 17;
 export function labelWidth(text: string): number {
   let w = 0;

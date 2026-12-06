@@ -28,7 +28,7 @@ export const settingsStore = {
 };
 
 function summary(s: Settings) {
-  return {unit: s.unit, defaultScaleN: s.defaultScaleN, draftLabels: s.draftLabels, enabled: s.enabled};
+  return {unit: s.unit, defaultScaleN: s.defaultScaleN, draftLabels: s.draftLabels, draftSides: s.draftSides, enabled: s.enabled};
 }
 
 /** Resolves once the settings file has been read (or found missing or broken). */

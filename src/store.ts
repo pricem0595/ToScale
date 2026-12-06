@@ -1,4 +1,5 @@
 /** What the plugin view shows. A tiny external store read by App through useSyncExternalStore. */
+import type {DraftTool} from './draft';
 import type {CardSide, Unit} from './geometry';
 import type {PageLine} from './lineOps';
 import type {Rect} from './pageLayout';
@@ -32,11 +33,40 @@ export type DraftView = {
   step: number;
   /** The page's straight lines, as x0, y0, x1, y1 in turn: Draft snaps onto them. */
   segs: number[];
+  /** Each of those lines' ink width in px, or 0 if unknown (a dashed line's dashes joined up). */
+  segW: number[];
+  /** Which of those lines Trim may cut (1), not a dashed line or a door's leaf (0). */
+  segTrim: number[];
+  /** Where the page's doors shut, as x, y in turn: ends to snap to. */
+  ends: number[];
+  /** The page's circles, as x, y, r and ink width in turn: Draft snaps to them, and Offset copies them. */
+  circles: number[];
   inkWidth: number;
 };
 
-/** Draft mode's bar: null view while the page is read; lines written, and writes that failed. */
-export type DraftState = {view: DraftView | null; lines: number; failed: number};
+/**
+ * A label of the session, drawn by Draft's view until Done writes it: its text, its box in page px,
+ * and the TextBox textAlign it will have (0 left, 1 centre, 2 right). `id` is its line's.
+ */
+export type DraftLabel = {id: number; text: string; left: number; top: number; right: number; bottom: number; align: number};
+
+/**
+ * Draft mode's bars: null view while the page is read; lines drawn, trims, and lines or labels Done
+ * couldn't write; the session's labels for the view, and the old labels it paints over (of page
+ * lines Trim cut, whose new labels Done writes); the toolbar's tool. finalizing: Done was tapped and the
+ * session is going into the note.
+ */
+export type DraftState = {
+  view: DraftView | null;
+  lines: number;
+  circles: number;
+  trims: number;
+  failed: number;
+  labels: DraftLabel[];
+  masks: DraftLabel[];
+  tool: DraftTool;
+  finalizing: boolean;
+};
 
 export type Mode = 'idle' | 'prompt' | 'message' | 'settings' | 'draft';
 

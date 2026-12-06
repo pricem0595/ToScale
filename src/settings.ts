@@ -19,6 +19,8 @@ export type Settings = {
   defaultScaleN: number;
   /** Draft mode writes a dimension label beside each line it draws (0.9.0). */
   draftLabels: boolean;
+  /** How many sides Draft's Polygon tool draws (0.11.0): one of POLYGON_SIDES. */
+  draftSides: number;
   /**
    * ToScale is on: it watches pen lifts and offers Draft and its lasso buttons. Off, it does none
    * of that, so nothing of ToScale's runs while the pen is in use; only the settings open, to turn
@@ -38,7 +40,20 @@ export const SCALE_PRESETS = [5, 12, 24, 30, 48, 50, 70, 96, 100];
 export const MAX_SCALE = 999999;
 const FILE_VERSION = 3;
 
-export const DEFAULT_SETTINGS: Settings = {unit: 'ftin', defaultScaleN: 50, draftLabels: false, enabled: true};
+/**
+ * The side counts Draft's Polygon tool offers, in the order the bar's button steps through them.
+ * Here rather than in draft.ts: settings.ts imports nothing at run time, as labels.ts reaches it
+ * (through pageLayout.ts) and draft.ts reaches labels.ts (through drawing.ts).
+ */
+export const POLYGON_SIDES = [3, 4, 5, 6, 8];
+
+/** The side count after `n` on the bar's button. */
+export function nextSides(n: number): number {
+  const i = POLYGON_SIDES.indexOf(n);
+  return POLYGON_SIDES[(i + 1) % POLYGON_SIDES.length];
+}
+
+export const DEFAULT_SETTINGS: Settings = {unit: 'ftin', defaultScaleN: 50, draftLabels: false, draftSides: 6, enabled: true};
 
 export function validScale(n: unknown): n is number {
   return typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= MAX_SCALE;
@@ -60,6 +75,7 @@ export function parseSettings(text: string | null | undefined): Settings {
     // Any valid scale: a preset, a custom one, or one that was a preset before (1:20).
     defaultScaleN: validScale(raw.defaultScaleN) ? raw.defaultScaleN : DEFAULT_SETTINGS.defaultScaleN,
     draftLabels: typeof raw.draftLabels === 'boolean' ? raw.draftLabels : DEFAULT_SETTINGS.draftLabels,
+    draftSides: POLYGON_SIDES.includes(raw.draftSides) ? raw.draftSides : DEFAULT_SETTINGS.draftSides,
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_SETTINGS.enabled,
   };
 }

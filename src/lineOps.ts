@@ -86,6 +86,28 @@ export async function readLine(num: number, attempts = 8): Promise<PageLine | nu
   return null;
 }
 
+/**
+ * The straight line on the open page from `a` to `b` (either way round, each end within 2 px), as a
+ * PageLine for selectLine, or null. By its ends, not a number read earlier: numbers can change as
+ * the page is written.
+ */
+export async function findLine(path: string, page: number, a: Point, b: Point): Promise<PageLine | null> {
+  const near = (p: any, q: Point) => !!p && Math.abs(p.x - q.x) <= 2 && Math.abs(p.y - q.y) <= 2;
+  const all: any[] = ok(await PluginFileAPI.getElements(page, path)) || [];
+  const el = all.find(e => {
+    if (!isStraightLine(e)) {
+      return false;
+    }
+    const [p0, p1] = e.geometry.points;
+    return (near(p0, a) && near(p1, b)) || (near(p0, b) && near(p1, a));
+  });
+  const line: PageLine | null = el
+    ? {num: el.numInPage, start: {x: el.geometry.points[0].x, y: el.geometry.points[0].y}, end: {x: el.geometry.points[1].x, y: el.geometry.points[1].y}, path, page, pageWidth: 1404, pageHeight: 1872}
+    : null;
+  all.forEach(recycle);
+  return line;
+}
+
 /** Box centres along the line, middle first, then away from the ends where other lines meet. */
 const LASSO_TS = [0.5, 0.35, 0.65, 0.2, 0.8];
 const LASSO_HALF = 8;

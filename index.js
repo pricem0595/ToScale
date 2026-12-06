@@ -12,14 +12,19 @@ import {
   SET_LENGTH_BUTTON,
   UNFIX_BUTTON,
   onDraftLine,
+  onDraftTrim,
+  onDraftShape,
+  onDraftUndo,
   onLife,
   openDraft,
   openSettings,
   setFixedFromLasso,
+  setDraftTool,
   setLengthFromLasso,
   startWatching,
   unfixFromLasso,
 } from './src/flow';
+import {toolNamed} from './src/draft';
 import {errorText, log} from './src/log';
 import {loadSettings} from './src/settingsStore';
 
@@ -98,3 +103,11 @@ PluginManager.registerPluginLifeListener({
 
 // Each line Draft mode's native view finishes (DraftView.kt).
 DeviceEventEmitter.addListener('ToScaleDraftLine', e => onDraftLine(e));
+// Its Undo button: it has taken the last line or trim back already.
+DeviceEventEmitter.addListener('ToScaleDraftUndo', e => onDraftUndo(e));
+// Each trim it makes: it shows it already.
+DeviceEventEmitter.addListener('ToScaleDraftTrim', e => onDraftTrim(e));
+// Each rectangle, polygon, circle or offset copy it makes: it shows it already.
+DeviceEventEmitter.addListener('ToScaleDraftShape', e => onDraftShape(e));
+// Each tool picked in its toolbar, which it frames itself.
+DeviceEventEmitter.addListener('ToScaleDraftTool', e => setDraftTool(toolNamed(e && e.tool)));

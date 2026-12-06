@@ -200,8 +200,17 @@ export async function awaitText(path: string, page: number, text: string, rect: 
 /** A text box in the drawing, with the box as stored, to put other text back exactly as it was. */
 export type DrawingText = PageText & {box: any};
 
-/** The drawing above the bottom bar, as a rescale sees it (rescale.ts): its ink, lines and text. */
-export type PageDrawing = Drawing & {texts: DrawingText[]};
+/** A straight line's element: its number on the page, and its pen as stored. */
+export type LineEl = {num: number; pen: {type: number; width: number; color: number}};
+
+/** A circle on the page: its centre and radius in px, and its pen as stored. */
+export type PageCircle = {c: Point; r: number; pen: {type: number; width: number; color: number}};
+
+/**
+ * The drawing above the bottom bar, as a rescale sees it (rescale.ts): its ink, lines and text; each
+ * line's element (`lineEls[i]` is `lines[i]`'s), for Draft's Trim; and its circles, for Draft.
+ */
+export type PageDrawing = Drawing & {texts: DrawingText[]; lineEls: LineEl[]; circles: PageCircle[]};
 
 /** A pen stroke's sample points, thinned to one every 3 px: enough to tell what it touches. */
 async function strokeMarks(el: any): Promise<Point[]> {
@@ -226,17 +235,25 @@ async function strokeMarks(el: any): Promise<Point[]> {
 }
 
 /**
- * A circle or ellipse as 24 points round it. The SDK doesn't say what unit ellipseAngle is in;
- * degrees is assumed, and only matters for an ellipse that is turned.
+ * A circle or ellipse read from the page: its centre, and its radii in px. The note gives back each
+ * axis whole: a circle inserted with radius 287 (as insertGeometry's docs say: a radius) reads back
+ * 574 (Draft's circles, on the Nomad, 2026-12-05). ellipseAngle is in radians (the SDK's Geometry docs).
  */
-function ellipsePoints(g: any): Point[] {
+function ellipseOf(g: any): {c: Point; a: number; b: number} | null {
   const c = g.ellipseCenterPoint;
-  const a = Number(g.ellipseMajorAxisRadius) || 0;
-  const b = Number(g.ellipseMinorAxisRadius) || a;
-  if (!c || a <= 0) {
+  const a = (Number(g.ellipseMajorAxisRadius) || 0) / 2;
+  const b = (Number(g.ellipseMinorAxisRadius) || 0) / 2 || a;
+  return c && Number.isFinite(c.x) && Number.isFinite(c.y) && a > 0 ? {c: {x: c.x, y: c.y}, a, b} : null;
+}
+
+/** A circle or ellipse as 24 points round it. */
+function ellipsePoints(g: any): Point[] {
+  const e = ellipseOf(g);
+  if (!e) {
     return [];
   }
-  const turn = ((Number(g.ellipseAngle) || 0) * Math.PI) / 180;
+  const {c, a, b} = e;
+  const turn = Number(g.ellipseAngle) || 0;
   const out: Point[] = [];
   for (let i = 0; i <= 24; i++) {
     const t = (i / 24) * 2 * Math.PI;
@@ -255,6 +272,8 @@ export async function readDrawing(path: string, page: number, pageWidth: number)
   const all: any[] = ok(await PluginFileAPI.getElements(page, path)) || [];
   let ink: Rect | null = null;
   const lines: Seg[] = [];
+  const lineEls: LineEl[] = [];
+  const circles: PageCircle[] = [];
   const marks: Seg[] = [];
   const trace = (pts: Point[], closed = false, w = 0) => {
     const on = pts.filter(q => q && Number.isFinite(q.x) && Number.isFinite(q.y) && q.y < BAR_TOP);
@@ -285,10 +304,15 @@ export async function readDrawing(path: string, page: number, pageWidth: number)
         const w = inkPx(g.penWidth || el.thickness);
         if (isStraightLine(el) && pts.length >= 2) {
           lines.push({start: {x: pts[0].x, y: pts[0].y}, end: {x: pts[1].x, y: pts[1].y}});
+          lineEls.push({num: el.numInPage, pen: {type: g.penType, width: g.penWidth || el.thickness, color: g.penColor}});
           trace(pts.slice(0, 2), false, w);
         } else if (pts.length) {
           trace(pts, g.type === 'GEO_polygon', w);
         } else {
+          const e = ellipseOf(g);
+          if (e && Math.abs(e.a - e.b) < 0.5 && e.c.y - e.a < BAR_TOP) {
+            circles.push({c: e.c, r: e.a, pen: {type: g.penType, width: g.penWidth || el.thickness, color: g.penColor}});
+          }
           trace(ellipsePoints(g), true, w);
         }
       } else if (el.type === 0) {
@@ -312,7 +336,7 @@ export async function readDrawing(path: string, page: number, pageWidth: number)
   } finally {
     recycleAll(all);
   }
-  return {ink, lines, marks, texts};
+  return {ink, lines, marks, texts, lineEls, circles};
 }
 
 /**

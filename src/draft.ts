@@ -2,7 +2,8 @@
  * Draft mode's pure parts: the length step, the snap ends, and the line it writes. No React
  * Native or SDK imports. The drawing itself is native (android/.../draft/DraftView.kt).
  */
-import {Point, Unit, lengthToPx} from './geometry';
+import {Point, Unit, distance, lengthToPx} from './geometry';
+import {PX_PER_PEN_WIDTH} from './drawing';
 import type {Seg} from './drawing';
 
 /** Length steps a drafted line snaps to, smallest first: inches for ft + in, mm for mm. */
@@ -57,6 +58,24 @@ export function notePen(info: unknown): Pen {
 }
 
 /**
+ * The circle insertGeometry (or a sticker) gets for a drafted circle round `c`, `r` px across to
+ * its edge, in `pen`: GEO_circle, an ellipse with both radii `r` (the SDK's Geometry docs).
+ */
+export function circleGeometry(c: Point, r: number, pen: Pen) {
+  return {
+    type: 'GEO_circle',
+    points: [],
+    penColor: pen.color,
+    penType: pen.type,
+    penWidth: pen.width,
+    ellipseCenterPoint: {x: c.x, y: c.y},
+    ellipseMajorAxisRadius: r,
+    ellipseMinorAxisRadius: r,
+    ellipseAngle: 0,
+  };
+}
+
+/**
  * The straight line insertGeometry gets for a drafted line from `a` to `b`, in `pen`. The Nomad
  * stores inserted points stretched by about 0.1% from the top-left (900 px becomes 901), with the
  * view open or closed; every point alike, so corners still meet (measured on the Nomad, 0.9.0).
@@ -76,4 +95,237 @@ export function draftGeometry(a: Point, b: Point, pen: Pen) {
     ellipseMinorAxisRadius: 0,
     ellipseAngle: 0,
   };
+}
+
+// ---------- Dashed lines (0.11.0) ----------
+
+/**
+ * Draft's toolbar tools, as DraftView.kt's TOOL_NAMES: solid lines, dashed ones (overhangs),
+ * rectangles, regular polygons, circles, doors (entryways), Offset and Trim.
+ */
+export const DRAFT_TOOLS = ['line', 'dashed', 'rect', 'polygon', 'circle', 'door', 'offset', 'trim'] as const;
+export type DraftTool = (typeof DRAFT_TOOLS)[number];
+
+/** The tool named in DraftView's tool event, Line if it's none of them. */
+export function toolNamed(name: unknown): DraftTool {
+  return (DRAFT_TOOLS as readonly unknown[]).includes(name) ? (name as DraftTool) : 'line';
+}
+
+/**
+ * A door's arc dots are lines up to this long: DraftView.kt's arcDots draws each a pixel along the
+ * arc (up to 1.4 px), and the note reads points back to the nearest pixel, which made one 2.2 px on
+ * the Nomad. Dashes are 8 px or more. Nothing to snap to.
+ */
+export const DOT_MAX_PX = 3.5;
+
+function isDot(l: Seg): boolean {
+  return distance(l.start, l.end) <= DOT_MAX_PX;
+}
+
+/** The page's lines without door arcs' dots. */
+export function dropDots(lines: Seg[]): Seg[] {
+  return lines.filter(l => !isDot(l));
+}
+
+/** How far off its circle a door's arc dot may read back, in px. */
+const ARC_SLACK_PX = 3;
+
+/** A door's first arc dot sits about a dot step (9 px) round the arc from the leaf's free end. */
+const FIRST_DOT_PX = 15;
+
+/** A door's arc swings 45° to its wall, whichever way the door opens (DraftView.kt's aimDoor). */
+const DOOR_RAD = Math.PI / 4;
+
+/**
+ * Where the page's doors shut: for each line (a leaf) with arc dots round one of its ends (the
+ * hinge), running dot to dot from its other end and swinging 45° to one side, the last dot's point.
+ * DraftView.kt's arcDots puts that dot on the closed point, so a wall can go on from there.
+ */
+export function doorEnds(lines: Seg[]): Point[] {
+  return doors(lines).map(d => d.shut);
+}
+
+/** The page's doors, as doorEnds finds them: each one's leaf (one of `lines`) and where it shuts. */
+export function doors(lines: Seg[]): {leaf: Seg; shut: Point}[] {
+  const dots = lines.filter(isDot).map(l => l.start);
+  const out: {leaf: Seg; shut: Point}[] = [];
+  for (const l of lines) {
+    if (isDot(l)) {
+      continue;
+    }
+    for (const [h, e] of [[l.start, l.end], [l.end, l.start]]) {
+      const r = distance(h, e);
+      const a0 = Math.atan2(e.y - h.y, e.x - h.x);
+      // How far round the last dot may read back from 45°: a pixel or two, as an angle.
+      const tol = Math.max(Math.PI / 36, 2 / r);
+      // The dots on the circle round h through e, by angle from the leaf, per side.
+      const sides: {p: Point; a: number}[][] = [[], []];
+      for (const p of dots) {
+        if (Math.abs(distance(p, h) - r) > ARC_SLACK_PX) {
+          continue;
+        }
+        let a = Math.atan2(p.y - h.y, p.x - h.x) - a0;
+        while (a > Math.PI) {
+          a -= 2 * Math.PI;
+        }
+        while (a <= -Math.PI) {
+          a += 2 * Math.PI;
+        }
+        // Further round than 45° too, so an arc that goes on past it isn't taken for a door.
+        if (a !== 0 && Math.abs(a) <= 2 * DOOR_RAD) {
+          sides[a > 0 ? 0 : 1].push({p, a: Math.abs(a)});
+        }
+      }
+      for (const arc of sides) {
+        arc.sort((m, n) => m.a - n.a);
+        // From the leaf's free end, dot to dot round the arc: where the dots stop, the door shuts.
+        let at = 0;
+        let last: {p: Point; a: number} | null = null;
+        for (const d of arc) {
+          if ((d.a - at) * r > FIRST_DOT_PX) {
+            break;
+          }
+          last = d;
+          at = d.a;
+        }
+        const end = last;
+        if (end && Math.abs(end.a - DOOR_RAD) <= tol) {
+          out.push({leaf: l, shut: end.p});
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * A dashed line keeps the look of the line that follows the pen: DASH_PX dashes and DASH_GAP_PX
+ * gaps as seen, DASH_INK_PX wide, the numbers DraftView.kt draws with. The note has no dashed line
+ * style (insertGeometry takes a pen's colour, type and width only), so each dash is its own
+ * straight line: DraftView lays them out, flow.ts writes them, joinDashes joins them back up.
+ */
+export const DASH_PX = 12;
+export const DASH_GAP_PX = 8;
+export const DASH_INK_PX = 3;
+
+/** The pen a dashed line is written in: the note's pen at DASH_INK_PX wide. */
+export function dashPen(pen: Pen): Pen {
+  return {...pen, width: Math.round(DASH_INK_PX / PX_PER_PEN_WIDTH)};
+}
+
+/** A door's leaf: the line pen at half its width. */
+export function leafPen(pen: Pen): Pen {
+  return {...pen, width: Math.max(1, Math.round(pen.width / 2))};
+}
+
+/** DraftView's dashes, x0 y0 x1 y1 in turn, as lines; [] if they aren't whole quadruples of numbers. */
+export function dashSegs(raw: unknown): Seg[] {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length % 4 !== 0) {
+    return [];
+  }
+  const n = raw.map(v => (typeof v === 'number' ? v : NaN));
+  if (!n.every(Number.isFinite)) {
+    return [];
+  }
+  const out: Seg[] = [];
+  for (let i = 0; i < n.length; i += 4) {
+    out.push({start: {x: n[i], y: n[i + 1]}, end: {x: n[i + 2], y: n[i + 3]}});
+  }
+  return out;
+}
+
+/** A dash read back is at most this long: DASH_PX, with slack for a short line's longer dashes. */
+const DASH_MAX_PX = DASH_PX * 1.5;
+/** The ink gap between dashes read back: DASH_GAP_PX, up to the round ends' width more, with slack. */
+const GAP_MIN_PX = DASH_GAP_PX - 3;
+const GAP_MAX_PX = DASH_GAP_PX + DASH_INK_PX + 3;
+/**
+ * How far a dash's ends may sit sideways of the line through the dashes before it: each end is
+ * rounded to a whole px, so a lone 9 px dash points up to about 6° off its line.
+ */
+const DASH_SIDEWAYS_PX = 3;
+/**
+ * How far a dashed line's ends sit past its first and last dashes' ends: the note draws a line's
+ * ends round, half its width past each end (DraftView.kt's DASH_ROUND_ENDS).
+ */
+const DASH_END_PX = DASH_INK_PX / 2;
+
+/** How far p sits sideways of the line through a and b (a !== b). */
+function sideways(p: Point, a: Point, b: Point): number {
+  return Math.abs((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) / distance(a, b);
+}
+
+/**
+ * The page's lines with each dashed line's dashes joined back into one line, so Draft snaps onto a
+ * dashed line's ends and anywhere along it rather than onto every dash. Two or more short lines
+ * (up to DASH_MAX_PX) in a row, each a dash gap after the last and in line with it, are a dashed
+ * line, reaching DASH_END_PX past its end dashes. Other lines are kept as they are.
+ */
+export function joinDashes(lines: Seg[]): Seg[] {
+  const short = lines.map(l => {
+    const len = distance(l.start, l.end);
+    return len > 0 && len <= DASH_MAX_PX;
+  });
+  const used = lines.map(() => false);
+  const out: Seg[] = lines.filter((_, i) => !short[i]);
+  // The next dash after `end`, going away from `from`: its near end a gap past `end`, its far end
+  // further on, both in line. Returns the dash's index and its far end.
+  const next = (from: Point, end: Point): {i: number; far: Point} | null => {
+    const len = distance(from, end);
+    const ux = (end.x - from.x) / len;
+    const uy = (end.y - from.y) / len;
+    for (let i = 0; i < lines.length; i++) {
+      if (!short[i] || used[i]) {
+        continue;
+      }
+      for (const [near, far] of [
+        [lines[i].start, lines[i].end],
+        [lines[i].end, lines[i].start],
+      ]) {
+        const gap = (near.x - end.x) * ux + (near.y - end.y) * uy;
+        const on = (far.x - near.x) * ux + (far.y - near.y) * uy;
+        if (
+          gap >= GAP_MIN_PX &&
+          gap <= GAP_MAX_PX &&
+          on > 0 &&
+          sideways(near, from, end) <= DASH_SIDEWAYS_PX &&
+          sideways(far, from, end) <= DASH_SIDEWAYS_PX
+        ) {
+          return {i, far};
+        }
+      }
+    }
+    return null;
+  };
+  for (let i = 0; i < lines.length; i++) {
+    if (!short[i] || used[i]) {
+      continue;
+    }
+    used[i] = true;
+    let start = lines[i].start;
+    let end = lines[i].end;
+    let dashes = 1;
+    for (let n = next(start, end); n; n = next(start, end)) {
+      used[n.i] = true;
+      end = n.far;
+      dashes++;
+    }
+    for (let n = next(end, start); n; n = next(end, start)) {
+      used[n.i] = true;
+      start = n.far;
+      dashes++;
+    }
+    if (dashes > 1) {
+      const len = distance(start, end);
+      const ux = (end.x - start.x) / len;
+      const uy = (end.y - start.y) / len;
+      out.push({
+        start: {x: Math.round(start.x - ux * DASH_END_PX), y: Math.round(start.y - uy * DASH_END_PX)},
+        end: {x: Math.round(end.x + ux * DASH_END_PX), y: Math.round(end.y + uy * DASH_END_PX)},
+      });
+    } else {
+      out.push(lines[i]);
+    }
+  }
+  return out;
 }

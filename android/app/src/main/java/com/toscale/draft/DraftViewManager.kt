@@ -41,6 +41,37 @@ class DraftViewManager : SimpleViewManager<DraftView>() {
         view.pageSegs = if (value == null) DoubleArray(0) else DoubleArray(value.size()) { value.getDouble(it) }
     }
 
+    @ReactProp(name = "ends")
+    fun setEnds(view: DraftView, value: ReadableArray?) {
+        view.pageEnds = if (value == null) DoubleArray(0) else DoubleArray(value.size()) { value.getDouble(it) }
+    }
+
+    @ReactProp(name = "circles")
+    fun setCircles(view: DraftView, value: ReadableArray?) {
+        view.pageCircles = if (value == null) DoubleArray(0) else DoubleArray(value.size()) { value.getDouble(it) }
+    }
+
+    @ReactProp(name = "sides", defaultInt = 6)
+    fun setSides(view: DraftView, value: Int) {
+        view.sides = value
+    }
+
+    @ReactProp(name = "segW")
+    fun setSegW(view: DraftView, value: ReadableArray?) {
+        view.segW = if (value == null) DoubleArray(0) else DoubleArray(value.size()) { value.getDouble(it) }
+    }
+
+    @ReactProp(name = "segTrim")
+    fun setSegTrim(view: DraftView, value: ReadableArray?) {
+        view.segTrim = if (value == null) IntArray(0) else IntArray(value.size()) { value.getInt(it) }
+    }
+
+    /** Old labels to paint over, as labels are given. */
+    @ReactProp(name = "masks")
+    fun setMasks(view: DraftView, value: ReadableArray?) {
+        view.masks = labelsOf(value)
+    }
+
     @ReactProp(name = "areaRight", defaultInt = 1305)
     fun setAreaRight(view: DraftView, value: Int) {
         view.areaRight = value
@@ -54,6 +85,49 @@ class DraftViewManager : SimpleViewManager<DraftView>() {
     @ReactProp(name = "inkWidth", defaultFloat = 6f)
     fun setInkWidth(view: DraftView, value: Float) {
         view.inkWidth = value
+    }
+
+    @ReactProp(name = "toolRects")
+    fun setToolRects(view: DraftView, value: ReadableArray?) {
+        view.toolRects = if (value == null) IntArray(0) else IntArray(value.size()) { value.getInt(it) }
+    }
+
+    @ReactProp(name = "undoRect")
+    fun setUndoRect(view: DraftView, value: ReadableArray?) {
+        view.undoRect = if (value == null) IntArray(0) else IntArray(value.size()) { value.getInt(it) }
+    }
+
+    /** The session's labels (store.ts DraftLabel): {id, text, left, top, right, bottom, align}. */
+    @ReactProp(name = "labels")
+    fun setLabels(view: DraftView, value: ReadableArray?) {
+        view.labels = labelsOf(value)
+    }
+
+    private fun labelsOf(value: ReadableArray?): List<DraftView.Label> {
+        val out = mutableListOf<DraftView.Label>()
+        if (value != null) {
+            for (i in 0 until value.size()) {
+                val m = value.getMap(i) ?: continue
+                if (!m.hasKey("id") || !m.hasKey("text")) continue
+                out.add(
+                    DraftView.Label(
+                        m.getInt("id"),
+                        m.getString("text") ?: "",
+                        m.getDouble("left").toFloat(),
+                        m.getDouble("top").toFloat(),
+                        m.getDouble("right").toFloat(),
+                        m.getDouble("bottom").toFloat(),
+                        if (m.hasKey("align")) m.getInt("align") else 1,
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
+    @ReactProp(name = "locked", defaultBoolean = false)
+    fun setLocked(view: DraftView, value: Boolean) {
+        view.locked = value
     }
 
     @ReactProp(name = "penOnly", defaultBoolean = true)
