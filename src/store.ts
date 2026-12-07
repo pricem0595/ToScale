@@ -33,9 +33,17 @@ export type DraftLabel = {id: number; text: string; left: number; top: number; r
 
 /**
  * The card over Draft's view: its settings card (0.12.0), 'start' when it opened by itself, on a
- * page with no scale note, or 'gear' from the toolbar's gear; or 'dim', Dim's keypad (0.13.0).
+ * page with no scale note, or 'gear' from the toolbar's gear; 'dim', Dim's keypad (0.13.0); or
+ * 'array', Array's count (0.14.1).
  */
-export type DraftCard = 'start' | 'gear' | 'dim';
+export type DraftCard = 'start' | 'gear' | 'dim' | 'array';
+
+/**
+ * Array's keypad: how far apart the copies go, as the drag read ("16in"), its angle in degrees
+ * anticlockwise from flat, or null when it's a multiple of 45°, and whether the card goes at the
+ * top, away from the selection.
+ */
+export type ArrayCard = {spacing: string; angle: number | null; top: boolean};
 
 /**
  * Dim's keypad: the label tapped, as it reads; the keypad's units (the label's: ft + in for inches
@@ -50,8 +58,11 @@ export type DimCard = {current: string; unit: Unit; what: 'line' | 'door' | 'pol
  */
 export type ScaleLock = 'session' | 'page' | 'checking' | null;
 
-/** What a drag with Select does to the selection (0.14.0): it moves, or a copy goes there. */
-export type SelectCommand = 'move' | 'copy';
+/**
+ * What a drag with Select does to the selection (0.14.0): it moves, or a copy goes there, or
+ * (0.14.1) it's the spacing for Array's copies.
+ */
+export type SelectCommand = 'move' | 'copy' | 'array';
 
 /**
  * Select's selection, for the bar and Draft's view: how many things, their lines (x0, y0, x1, y1 in
@@ -90,6 +101,8 @@ export type DraftState = {
   card: DraftCard | null;
   /** Dim's keypad, while card is 'dim'. */
   dim: DimCard | null;
+  /** Array's keypad, while card is 'array'. */
+  array: ArrayCard | null;
   /** The page had a scale note when Draft opened. */
   noted: boolean;
   scaleLock: ScaleLock;

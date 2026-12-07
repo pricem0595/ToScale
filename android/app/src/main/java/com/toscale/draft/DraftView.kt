@@ -50,8 +50,8 @@ import kotlin.math.sin
  * area ([applyEdit] makes that an Undo step with nothing drawn). With [SELECT] (0.14.0) a tap or a
  * box goes to JS, which keeps the selection and gives back its lines and circles to frame
  * ([selSegs], [selCircles]); with a command armed in the bar ([command]), a drag from a point to
- * where it goes, snapped as a line is, carries it out, its ghost following the pen, and JS gives
- * back the edit ([applyEdit]). Ends and corners snap to lines' ends, midpoints and crossings
+ * where it goes, snapped as a line is, carries it out (for Array, 0.14.1, it is the spacing, and JS
+ * asks how many), its ghost following the pen, and JS gives back the edit ([applyEdit]). Ends and corners snap to lines' ends, midpoints and crossings
  * ([snapAt]). It also takes the taps on
  * Draft's toolbar, whose icons React Native draws under it ([toolRects]), and frames the tool in
  * use; on its Undo button ([undoRect]), which takes the last line or trim back ([undo]); and on its
@@ -684,7 +684,12 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                     aim(sx, sy)
                     dragging = false
                     if (hypot(sx - downX, sy - downY) < MIN_LINE_PX) {
-                        showHint(if (command == "copy") "Drag from a point to where the copy goes" else "Drag from a point to where it goes", sx, sy)
+                        val how = when (command) {
+                            "copy" -> "Drag from a point to where the copy goes"
+                            "array" -> "Drag from a point to where the next copy goes"
+                            else -> "Drag from a point to where it goes"
+                        }
+                        showHint(how, sx, sy)
                     } else if (x1 != x0 || y1 != y0) {
                         sendSelect(command)
                     }
@@ -2357,7 +2362,8 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
 
     /**
      * Tells JS what Select did ("ToScaleDraftSelect"): a "tap" at the pen's down point, a "box"
-     * dragged (left top right bottom), or a command's drag ("move" or "copy", x0 y0 x1 y1, snapped).
+     * dragged (left top right bottom), or a command's drag ("move", "copy" or "array", the spacing
+     * of Array's copies: x0 y0 x1 y1, snapped).
      */
     private fun sendSelect(kind: String) {
         val map = Arguments.createMap()

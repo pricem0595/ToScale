@@ -53,9 +53,9 @@ Outside ToScale, nothing of it runs: the note works as it always does.
 | **Dim** | Tap a label to give what it measures an exact size: see [Dim](#dim). |
 | **Measure** | Drag between two points to read the distance; tap a line or circle to read its length or diameter. It draws nothing: see [Measure](#measure). |
 | **Area** | Tap inside a closed shape to label it with its area, for example `132.5 sq ft` or `12.27 m²`: see [Area](#area). |
-| **Select** | Tap lines and circles, or drag a box round them, then **Move**, **Copy** or **Delete** them: see [Select](#select). |
+| **Select** | Tap lines and circles, or drag a box round them, then **Move**, **Copy**, **Array** or **Delete** them: see [Select](#select). |
 
-**Undo**, below the tools, takes back the last line, shape, trim, Dim, area, move, copy or delete, with its label. It is grey when
+**Undo**, below the tools, takes back the last line, shape, trim, Dim, area, move, copy, array or delete, with its label. It is grey when
 there is nothing to take back. **Settings**, below Undo, opens the [settings](#settings).
 
 ### Dim
@@ -130,7 +130,7 @@ With **Select**, pick what to change, both what you've drawn and what's already 
 - **Drag a box**: everything wholly inside it is taken too.
 - **Tap empty paper** to let everything go. Picking another tool does too.
 
-What's taken has a dotted outline, and the bar shows **Move**, **Copy** and **Delete**:
+What's taken has a dotted outline, and the bar shows **Move**, **Copy**, **Array** and **Delete**:
 
 - **Move**: tap it, then drag from a point to where it should go. The start and end snap as a
   line's do (to corners, midpoints, crossings, onto lines, whole lengths and straight angles), and
@@ -139,9 +139,13 @@ What's taken has a dotted outline, and the bar shows **Move**, **Copy** and **De
 - **Copy**: as Move, but the original stays. Each drag makes another copy, until you tap **Copy**
   again. With **Labels on**, each copy is labelled as its original is, and area labels are copied
   with their shapes.
+- **Array**: a row of copies, such as studs at 16 in centres. Tap it, then drag the spacing as for
+  Copy, from a point to where the next copy goes. A keypad asks how many copies, not counting the
+  original, and shows the spacing (with its angle, if it isn't flat, upright or 45°). **Set** makes
+  them all; if they won't all fit on the page, it says how many do. Up to 50 at a time.
 - **Delete**: takes out the lines and circles you've drawn in this session.
 
-Each is one step for **Undo**. Lines and circles already in the note move in the note at **Done**,
+Each is one step for **Undo**, so one Undo takes back a whole array. Lines and circles already in the note move in the note at **Done**,
 as Dim's do; copies go in as new lines.
 
 ### Snapping

@@ -193,7 +193,8 @@ export function closeDraftCard() {
     return;
   }
   dimTarget = null;
-  store.set({draft: {...bar, card: null, dim: null}});
+  arraySpacing = null;
+  store.set({draft: {...bar, card: null, dim: null, array: null}});
   log('draft.card', {card: null, was: bar.card, scaleN: draft && draft.scaleN, unit: draft && draft.unit});
 }
 
@@ -388,6 +389,7 @@ const freshBar = (tool: DraftTool): DraftState => ({
   finalizing: false,
   card: null,
   dim: null,
+  array: null,
   noted: false,
   scaleLock: null,
   convert: null,
@@ -2398,25 +2400,35 @@ async function moveSelection(s: DraftSession, d: Point): Promise<string | null> 
   return null;
 }
 
-/**
- * Select's Copy: a copy of the selection `d` away, as one Undo step: each line or circle in its
- * own pen and look, a page one as a new line of the session. With Labels on, each copy is labelled
- * as its original is (beside it as there, where that's clear), and the area labels of shapes the
- * selection makes are copied too. The selection stays on the originals, for the next copy.
- * Returns why it can't, or null.
- */
-async function copySelection(s: DraftSession, d: Point): Promise<string | null> {
-  const was = s.sel.map(key => copyWas(s, key));
-  if (was.some(w => !w)) {
-    return "Couldn't change the drawing";
-  }
-  const olds = was as DimWas[];
+/** Whether a copy of what `olds` are, `d` away, fits on the page. */
+function copyFits(olds: DimWas[], d: Point): boolean {
   const fits: DimEdit = {
     kind: 'line',
     lines: olds.filter(w => w.r === undefined).map(w => ({key: '', a: moveBy(w.a, d), b: moveBy(w.b, d), how: 'moved' as const})),
     circles: olds.filter(w => w.r !== undefined).map(w => ({key: '', c: moveBy(w.a, d), r: w.r as number, how: 'moved' as const})),
   };
-  if (!editFits(fits, TOOLBAR_LEFT, BAR_TOP)) {
+  return editFits(fits, TOOLBAR_LEFT, BAR_TOP);
+}
+
+/** What the selection's copies are made from (copyWas), or null if any of it is gone. */
+function selWas(s: DraftSession): DimWas[] | null {
+  const was = s.sel.map(key => copyWas(s, key));
+  return was.some(w => !w) ? null : (was as DimWas[]);
+}
+
+/**
+ * Select's Copy, and Array's copies: a copy of the selection at each of `offsets`, all as one Undo
+ * step: each line or circle in its own pen and look, a page one as a new line of the session. With
+ * Labels on, each copy is labelled as its original is (beside it as there, where that's clear), and
+ * the area labels of shapes the selection makes are copied too. The selection stays on the
+ * originals, for the next copy. Returns why it can't, or null.
+ */
+async function copySelection(s: DraftSession, offsets: Point[], kind: 'copy' | 'array' = 'copy'): Promise<string | null> {
+  const olds = selWas(s);
+  if (!olds || !offsets.length) {
+    return "Couldn't change the drawing";
+  }
+  if (!offsets.every(d => copyFits(olds, d))) {
     return "That won't fit on the page";
   }
   const labels = getSettings().draftLabels;
@@ -2425,27 +2437,14 @@ async function copySelection(s: DraftSession, d: Point): Promise<string | null> 
   const id = s.nextId++;
   const dotPen = dashPen(s.pen);
   const added: DraftLine[] = [];
+  // Each copy's original and offset, by its place in `added`.
+  const from: {w: DimWas; d: Point}[] = [];
   const native: any[] = [];
-  for (const w of olds) {
-    const nid = s.nextId++;
-    if (w.r !== undefined) {
-      const c = moveBy(w.a, d);
-      const ink = [{seg: {start: c, end: c}, pen: w.pen, circle: {c, r: w.r}}];
-      added.push({id: nid, a: c, b: c, value: pxToLength(2 * w.r, s.unit, s.scaleN, k), tool: 'circle', ink, label: null, box: null, marks: circleMarks(c, w.r, inkPx(w.pen.width)), page: -1, pageCircle: -1});
-      native.push({id: nid, circ: [c.x, c.y, w.r], page: -1, w: ownW(s, w.pen)});
-      continue;
+  for (const d of offsets) {
+    for (const w of olds) {
+      from.push({w, d});
+      copyOne(s, w, d, k, dotPen, added, native);
     }
-    const a = moveBy(w.a, d);
-    const b = moveBy(w.b, d);
-    const dashed = w.tool === 'dashed';
-    const shut = w.shut ? moveBy(w.shut, d) : undefined;
-    const dots: Seg[] = w.tool !== 'door' || !shut ? [] : w.old ? w.old.ink.slice(1).map(q => shiftSeg(q.seg, d)) : arcDots(a, b, shut);
-    const dashes = dashed ? dashLayout(a, b) : [];
-    const ink: Ink[] = dashed ? dashes.map(seg => ({seg, pen: dotPen})) : [{seg: {start: a, end: b}, pen: w.pen}, ...dots.map(seg => ({seg, pen: dotPen}))];
-    const marks: Seg[] = [{start: a, end: b, w: dashed ? DASH_INK_PX : inkPx(w.pen.width)}, ...dots.map(q => ({...q, w: DASH_INK_PX}))];
-    const value = w.old && !w.old.isLeader ? w.old.value : pxToLength(distance(a, b), s.unit, s.scaleN, k);
-    added.push({id: nid, a, b, value, tool: w.tool === 'circle' ? 'line' : w.tool, ink, label: null, box: null, marks, page: -1, pageCircle: -1, shut});
-    native.push({id: nid, x0: a.x, y0: a.y, x1: b.x, y1: b.y, dashes: dashed ? segsOf(dashes) : null, arc: dots.length ? segsOf(dots) : null, shut: shut ? [shut.x, shut.y] : null, page: -1, w: dashed || dots.length ? 0 : ownW(s, w.pen)});
   }
   added.forEach(L => s.marks.push(...L.marks));
   const crossed = freeCrossed(
@@ -2453,7 +2452,7 @@ async function copySelection(s: DraftSession, d: Point): Promise<string | null> 
     added.flatMap(L => L.marks),
   );
   if (labels) {
-    olds.forEach((w, i) => {
+    from.forEach(({w, d}, i) => {
       const L = added[i];
       if (!w.label || !w.box) {
         return;
@@ -2480,23 +2479,25 @@ async function copySelection(s: DraftSession, d: Point): Promise<string | null> 
   if (!done) {
     added.forEach(L => forget(s, L));
     crossed.forEach(L => s.taken.push((L.box as LabelBox).rect));
-    log('draft.select.refused', {id, copy: s.sel});
+    log('draft.select.refused', {id, [kind]: s.sel});
     return "Couldn't change the drawing";
   }
   s.drawn.push(...added);
   // Area labels of shapes the selection makes, copied with them where that's clear.
   const copied: DraftLine[] = [];
-  for (const A of areas) {
-    const box = A.box as LabelBox;
-    const area = A.area as NonNullable<DraftLine['area']>;
-    const rect = shiftRect(box.rect, d);
-    if (!onArea(rect) || !clearOf(s.marks, s.taken.map(r => grow(r, LABEL_GAP_PX)))(rect)) {
-      continue;
+  for (const d of offsets) {
+    for (const A of areas) {
+      const box = A.box as LabelBox;
+      const area = A.area as NonNullable<DraftLine['area']>;
+      const rect = shiftRect(box.rect, d);
+      if (!onArea(rect) || !clearOf(s.marks, s.taken.map(r => grow(r, LABEL_GAP_PX)))(rect)) {
+        continue;
+      }
+      const N: DraftLine = {...A, id: s.nextId++, a: moveBy(A.a, d), b: moveBy(A.b, d), box: {...box, rect}, marks: [], area: {px2: area.px2, centre: moveBy(area.centre, d)}};
+      s.drawn.push(N);
+      s.taken.push(rect);
+      copied.push(N);
     }
-    const N: DraftLine = {...A, id: s.nextId++, a: moveBy(A.a, d), b: moveBy(A.b, d), box: {...box, rect}, marks: [], area: {px2: area.px2, centre: moveBy(area.centre, d)}};
-    s.drawn.push(N);
-    s.taken.push(rect);
-    copied.push(N);
   }
   const step: DraftStep = {id, added: [...added, ...copied], removed: [], cutPages: [], cutCircles: []};
   s.steps.push(step);
@@ -2510,15 +2511,41 @@ async function copySelection(s: DraftSession, d: Point): Promise<string | null> 
   s.version++;
   showSession(s);
   buildSticker(s);
-  log('draft.select.copy', {
+  log(`draft.select.${kind}`, {
     id,
-    by: d,
+    by: offsets,
     from: s.sel,
     copies: added.map(L => ({id: L.id, a: L.a, b: L.b, tool: L.tool, label: L.label})),
     areas: copied.map(L => L.label),
     settled: settledLog(settled),
   });
   return null;
+}
+
+/**
+ * One copy of what `w` is, `d` away, in its own pen and look, unlabelled: into `added` for the
+ * session and `native` for Draft's view, with a new id.
+ */
+function copyOne(s: DraftSession, w: DimWas, d: Point, k: number, dotPen: Pen, added: DraftLine[], native: any[]) {
+  const nid = s.nextId++;
+  if (w.r !== undefined) {
+    const c = moveBy(w.a, d);
+    const ink = [{seg: {start: c, end: c}, pen: w.pen, circle: {c, r: w.r}}];
+    added.push({id: nid, a: c, b: c, value: pxToLength(2 * w.r, s.unit, s.scaleN, k), tool: 'circle', ink, label: null, box: null, marks: circleMarks(c, w.r, inkPx(w.pen.width)), page: -1, pageCircle: -1});
+    native.push({id: nid, circ: [c.x, c.y, w.r], page: -1, w: ownW(s, w.pen)});
+    return;
+  }
+  const a = moveBy(w.a, d);
+  const b = moveBy(w.b, d);
+  const dashed = w.tool === 'dashed';
+  const shut = w.shut ? moveBy(w.shut, d) : undefined;
+  const dots: Seg[] = w.tool !== 'door' || !shut ? [] : w.old ? w.old.ink.slice(1).map(q => shiftSeg(q.seg, d)) : arcDots(a, b, shut);
+  const dashes = dashed ? dashLayout(a, b) : [];
+  const ink: Ink[] = dashed ? dashes.map(seg => ({seg, pen: dotPen})) : [{seg: {start: a, end: b}, pen: w.pen}, ...dots.map(seg => ({seg, pen: dotPen}))];
+  const marks: Seg[] = [{start: a, end: b, w: dashed ? DASH_INK_PX : inkPx(w.pen.width)}, ...dots.map(q => ({...q, w: DASH_INK_PX}))];
+  const value = w.old && !w.old.isLeader ? w.old.value : pxToLength(distance(a, b), s.unit, s.scaleN, k);
+  added.push({id: nid, a, b, value, tool: w.tool === 'circle' ? 'line' : w.tool, ink, label: null, box: null, marks, page: -1, pageCircle: -1, shut});
+  native.push({id: nid, x0: a.x, y0: a.y, x1: b.x, y1: b.y, dashes: dashed ? segsOf(dashes) : null, arc: dots.length ? segsOf(dots) : null, shut: shut ? [shut.x, shut.y] : null, page: -1, w: dashed || dots.length ? 0 : ownW(s, w.pen)});
 }
 
 /**
@@ -2612,6 +2639,10 @@ export async function onDraftSelect(e: any) {
     log('draft.select.box', {r, keys, sel: s.sel});
     return;
   }
+  if (kind === 'array') {
+    openArrayCard(s, e);
+    return;
+  }
   if ((kind !== 'move' && kind !== 'copy') || !s.sel.length) {
     return;
   }
@@ -2623,7 +2654,7 @@ export async function onDraftSelect(e: any) {
   editing = true;
   let why: string | null = null;
   try {
-    why = kind === 'move' ? await moveSelection(s, d) : await copySelection(s, d);
+    why = kind === 'move' ? await moveSelection(s, d) : await copySelection(s, [d]);
   } catch (err) {
     log('draft.select.throw', errorText(err));
     why = "Couldn't change the drawing";
@@ -2638,7 +2669,97 @@ export async function onDraftSelect(e: any) {
   showSelection(s, kind === 'move' && !why ? null : undefined);
 }
 
-/** The bar's Move or Copy: armed for the next drag, or, if it was, not. */
+/** Array's spacing, from its drag, while its keypad is up. */
+let arraySpacing: Point | null = null;
+/** Array makes at most this many copies at a time. */
+const ARRAY_MAX = 50;
+
+/**
+ * Array's drag, the spacing (0.14.1): the keypad for how many copies, over the locked view, on the
+ * half of the page away from the selection. A hint if even one copy won't fit.
+ */
+function openArrayCard(s: DraftSession, e: any) {
+  const bar = store.get().draft;
+  const olds = selWas(s);
+  const to = {x: Number(e.x1), y: Number(e.y1)};
+  const d = {x: to.x - Number(e.x0), y: to.y - Number(e.y0)};
+  if (!bar || !olds || !s.sel.length || (!d.x && !d.y)) {
+    return;
+  }
+  if (!copyFits(olds, d)) {
+    if (DraftNative) {
+      DraftNative.hint("That won't fit on the page", to.x, to.y);
+    }
+    log('draft.select.no', {kind: 'array', d, why: 'fit'});
+    return;
+  }
+  arraySpacing = d;
+  const length = labelText(Number(e.value) || pxToLength(Math.hypot(d.x, d.y), s.unit, s.scaleN, pxPerMm(s.width)), s.unit === 'mm' ? 'mm' : 'ftin');
+  const deg = Math.round((Math.atan2(-d.y, d.x) * 180) / Math.PI + 360) % 360;
+  const angle = deg % 45 ? deg : null;
+  const ink = selInk(s, s.sel);
+  const ys = [...ink.segs.flatMap(q => [q.a.y, q.b.y]), ...ink.circles.map(c => c.c.y)];
+  const middle = ys.length ? (Math.min(...ys) + Math.max(...ys)) / 2 : 0;
+  store.set({draft: {...bar, card: 'array', array: {spacing: length, angle, top: middle > BAR_TOP / 2}}});
+  log('draft.select.spacing', {d, spacing: length, angle, sel: s.sel});
+}
+
+/**
+ * Array's Set: that many copies of the selection, each the spacing on from the last, as one Undo
+ * step (copySelection). Returns why it can't, or null once the view has them and the card is closed.
+ * Array is then no longer armed; the selection stays on the originals.
+ */
+export async function setArrayCount(entry: Entry): Promise<string | null> {
+  const s = draft;
+  const d = arraySpacing;
+  const bar = store.get().draft;
+  if (!s || !d || !bar || !bar.array) {
+    return 'Draft is closed';
+  }
+  if (editing) {
+    return null;
+  }
+  if (!entry.rest) {
+    return 'Type how many copies';
+  }
+  if (!/^\d+$/.test(entry.rest)) {
+    return 'Type a whole number';
+  }
+  const n = parseInt(entry.rest, 10);
+  if (n < 1) {
+    return 'At least 1';
+  }
+  if (n > ARRAY_MAX) {
+    return `At most ${ARRAY_MAX} at a time`;
+  }
+  const olds = selWas(s);
+  if (!olds) {
+    return "Couldn't change the drawing";
+  }
+  const offsets = Array.from({length: n}, (_, i) => ({x: d.x * (i + 1), y: d.y * (i + 1)}));
+  const over = offsets.findIndex(o => !copyFits(olds, o));
+  if (over >= 0) {
+    return over ? `Only ${over} fit on the page` : "That won't fit on the page";
+  }
+  editing = true;
+  let why: string | null = null;
+  try {
+    why = await copySelection(s, offsets, 'array');
+  } catch (err) {
+    log('draft.select.throw', errorText(err));
+    why = "Couldn't change the drawing";
+  } finally {
+    editing = false;
+  }
+  if (why) {
+    return why;
+  }
+  closeDraftCard();
+  showSelection(s, null);
+  return null;
+}
+
+/** The bar's Move, Copy or Array: armed for the next drag, or, if it was, not. */
 export function setSelectCommand(command: SelectCommand) {
   const s = draft;
   const bar = store.get().draft;

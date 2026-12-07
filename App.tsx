@@ -19,6 +19,7 @@ import {
   deleteSelection,
   dismissMessage,
   pickDraftScale,
+  setArrayCount,
   setDimLength,
   setDraftUnit,
   setSelectCommand,
@@ -29,7 +30,7 @@ import {EMPTY_ENTRY, KEY_BACK, KEY_FT, entryText, pressKey} from './src/keypad';
 import {SCALE_PRESETS, customScale, scaleText} from './src/settings';
 import {settingsStore} from './src/settingsStore';
 import {BAR_TOP, TOOLBAR_LEFT} from './src/pageLayout';
-import {CONVERTING, DimCard, DraftLabel, DraftState, DraftView, Selection, store} from './src/store';
+import {ArrayCard, CONVERTING, DimCard, DraftLabel, DraftState, DraftView, Selection, store} from './src/store';
 
 // The prompt card at 75% of 0.6.1's size (Matt, 2026-12-02): keys about 5 mm tall on the Nomad.
 const KEY_W = 72;
@@ -268,6 +269,36 @@ function DimKeypadCard({dim}: {dim: DimCard}) {
   );
 }
 
+/**
+ * Array's keypad (0.14.1), over the locked view once the spacing is dragged: how many copies, not
+ * counting the original, and Set. A refusal (too many for the page, say) says why on the info line.
+ */
+function ArrayKeypadCard({array}: {array: ArrayCard}) {
+  const [entry, setEntry] = useState(EMPTY_ENTRY);
+  const [error, setError] = useState<string | null>(null);
+  const press = (key: string) => {
+    setError(null);
+    setEntry(e => pressKey(e, key, 'mm'));
+  };
+  const set = () => {
+    setArrayCount(entry).then(why => setError(why));
+  };
+  return (
+    <View style={[styles.card, {width: CARD_W}]} onStartShouldSetResponder={keepTouch}>
+      <View style={styles.header}>
+        <Text style={[styles.display, !entry.rest && styles.placeholder]} numberOfLines={1}>
+          {entry.rest ? `${entry.rest} ${entry.rest === '1' ? 'copy' : 'copies'}` : 'How many copies?'}
+        </Text>
+        <CloseButton onPress={closeDraftCard} />
+      </View>
+      <Text style={[styles.info, error ? styles.error : null]} numberOfLines={1}>
+        {error || `${array.spacing} apart${array.angle === null ? '' : ` at ${array.angle}°`}`}
+      </Text>
+      <Keypad withFt={false} onKey={press} onSet={set} />
+    </View>
+  );
+}
+
 function MessageCard({message}: {message: string}) {
   return (
     <View style={[styles.card, {width: CARD_W}]} onStartShouldSetResponder={keepTouch}>
@@ -374,9 +405,10 @@ const DraftCanvas = memo(function DraftCanvas(p: {v: DraftView; labels: DraftLab
   );
 });
 
-function BarButton({label, onPress, on}: {label: string; onPress: () => void; on?: boolean}) {
+/** A button in Draft's bar; `narrow` for Select's commands, so they and the info line fit. */
+function BarButton({label, onPress, on, narrow}: {label: string; onPress: () => void; on?: boolean; narrow?: boolean}) {
   return (
-    <Pressable style={[styles.barButton, on && styles.chipOn]} onPress={onPress}>
+    <Pressable style={[styles.barButton, narrow && styles.barButtonNarrow, on && styles.chipOn]} onPress={onPress}>
       <Text style={[styles.barButtonText, on && styles.chipTextOn]}>{label}</Text>
     </Pressable>
   );
@@ -394,6 +426,9 @@ function selectText(sel: Selection): string {
   }
   if (sel.command === 'copy') {
     return 'Drag to copy';
+  }
+  if (sel.command === 'array') {
+    return 'Drag the spacing';
   }
   return `${sel.count} selected`;
 }
@@ -479,16 +514,24 @@ function DraftSurface() {
         {draft && draft.tool === 'polygon' ? <BarButton label={`${settings.draftSides} sides`} onPress={finalizing ? noop : cycleDraftSides} /> : null}
         {sel && sel.count ? (
           <>
-            <BarButton label="Move" on={sel.command === 'move'} onPress={finalizing ? noop : () => setSelectCommand('move')} />
-            <BarButton label="Copy" on={sel.command === 'copy'} onPress={finalizing ? noop : () => setSelectCommand('copy')} />
-            <BarButton label="Delete" onPress={finalizing ? noop : deleteSelection} />
+            <BarButton label="Move" narrow on={sel.command === 'move'} onPress={finalizing ? noop : () => setSelectCommand('move')} />
+            <BarButton label="Copy" narrow on={sel.command === 'copy'} onPress={finalizing ? noop : () => setSelectCommand('copy')} />
+            <BarButton label="Array" narrow on={sel.command === 'array'} onPress={finalizing ? noop : () => setSelectCommand('array')} />
+            <BarButton label="Delete" narrow onPress={finalizing ? noop : deleteSelection} />
           </>
         ) : null}
         <Text style={styles.barInfo} numberOfLines={1}>
           {sel && v ? selectText(sel) : parts.join(' · ')}
         </Text>
       </View>
-      {card && v && card.card === 'dim' && card.dim ? (
+      {card && v && card.card === 'array' && card.array ? (
+        // Array's keypad on the half of the page away from the selection.
+        <Pressable
+          style={[styles.cardLayer, card.array.top ? styles.atTop : styles.atBottom, {paddingVertical: DIM_CARD_INSET, paddingRight: (SCREEN_W - TOOLBAR_LEFT) / r, paddingBottom: (SCREEN_H - BAR_TOP) / r + DIM_CARD_INSET}]}
+          onPress={closeDraftCard}>
+          <ArrayKeypadCard array={card.array} />
+        </Pressable>
+      ) : card && v && card.card === 'dim' && card.dim ? (
         // Dim's keypad on the half of the page away from the label, so what changes stays in view.
         <Pressable
           style={[styles.cardLayer, card.dim.top ? styles.atTop : styles.atBottom, {paddingVertical: DIM_CARD_INSET, paddingRight: (SCREEN_W - TOOLBAR_LEFT) / r, paddingBottom: (SCREEN_H - BAR_TOP) / r + DIM_CARD_INSET}]}
@@ -569,6 +612,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: PAD,
   },
   barButton: {height: 40, minWidth: 110, marginRight: 8, paddingHorizontal: 10, borderColor: '#000000', borderWidth: 2, alignItems: 'center', justifyContent: 'center'},
+  barButtonNarrow: {minWidth: 72, paddingHorizontal: 8, marginRight: 6},
   barButtonText: {fontSize: 20, color: '#000000'},
   barInfo: {flex: 1, fontSize: 18, color: '#000000', marginLeft: 6},
   toolbar: {
