@@ -97,7 +97,7 @@ class DraftViewManager : SimpleViewManager<DraftView>() {
         view.undoRect = if (value == null) IntArray(0) else IntArray(value.size()) { value.getInt(it) }
     }
 
-    /** The session's labels (store.ts DraftLabel): {id, text, left, top, right, bottom, align}. */
+    /** The session's labels (store.ts DraftLabel): {id, text, left, top, right, bottom, align, leader?}. */
     @ReactProp(name = "labels")
     fun setLabels(view: DraftView, value: ReadableArray?) {
         view.labels = labelsOf(value)
@@ -118,6 +118,7 @@ class DraftViewManager : SimpleViewManager<DraftView>() {
                         m.getDouble("right").toFloat(),
                         m.getDouble("bottom").toFloat(),
                         if (m.hasKey("align")) m.getInt("align") else 1,
+                        if (m.hasKey("leader") && !m.isNull("leader")) m.getArray("leader")?.toArrayList()?.map { it as Double }?.toDoubleArray() else null,
                     ),
                 )
             }

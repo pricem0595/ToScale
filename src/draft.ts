@@ -101,9 +101,9 @@ export function draftGeometry(a: Point, b: Point, pen: Pen) {
 
 /**
  * Draft's toolbar tools, as DraftView.kt's TOOL_NAMES: solid lines, dashed ones (overhangs),
- * rectangles, regular polygons, circles, doors (entryways), Offset and Trim.
+ * rectangles, regular polygons, circles, doors (entryways), Offset, Trim and Dim.
  */
-export const DRAFT_TOOLS = ['line', 'dashed', 'rect', 'polygon', 'circle', 'door', 'offset', 'trim'] as const;
+export const DRAFT_TOOLS = ['line', 'dashed', 'rect', 'polygon', 'circle', 'door', 'offset', 'trim', 'dim', 'measure', 'area'] as const;
 export type DraftTool = (typeof DRAFT_TOOLS)[number];
 
 /** The tool named in DraftView's tool event, Line if it's none of them. */
@@ -216,6 +216,69 @@ export function dashPen(pen: Pen): Pen {
 /** A door's leaf: the line pen at half its width. */
 export function leafPen(pen: Pen): Pen {
   return {...pen, width: Math.max(1, Math.round(pen.width / 2))};
+}
+
+/**
+ * A dashed line from `a` to `b` as its dashes, as DraftView.kt's dashLayout lays them out (the same
+ * steps and rounding, so Dim's dashed lines look like drawn ones): it starts and ends on a dash, the
+ * gaps stay DASH_GAP_PX and the dashes fit a whole number of them, at least two; the round ends
+ * add half the ink width at each end, so each dash is that much shorter than it looks.
+ */
+export function dashLayout(a: Point, b: Point): Seg[] {
+  const len = distance(a, b);
+  const ux = (b.x - a.x) / len;
+  const uy = (b.y - a.y) / len;
+  const n = Math.max(2, Math.round((len + DASH_GAP_PX) / (DASH_PX + DASH_GAP_PX)));
+  const gap = Math.min(DASH_GAP_PX, len / 3);
+  const seen = (len - (n - 1) * gap) / n;
+  const inset = Math.min(DASH_INK_PX / 2, Math.max(0, (seen - 1) / 2));
+  const out: Seg[] = [];
+  for (let i = 0; i < n; i++) {
+    const s0 = i * (seen + gap) + inset;
+    const e0 = i * (seen + gap) + seen - inset;
+    const start = {x: Math.round(a.x + ux * s0), y: Math.round(a.y + uy * s0)};
+    const end = {x: Math.round(a.x + ux * e0), y: Math.round(a.y + uy * e0)};
+    if (start.x === end.x && start.y === end.y) {
+      // Too short to round to two points: a pixel along the line's main direction.
+      if (Math.abs(ux) >= Math.abs(uy)) {
+        end.x += Math.sign(ux);
+      } else {
+        end.y += Math.sign(uy);
+      }
+    }
+    out.push({start, end});
+  }
+  return out;
+}
+
+/** A door's arc has a dot about every this many px along it (DraftView.kt's DOT_STEP_PX). */
+const DOT_STEP_PX = 9;
+
+/**
+ * A door's arc as DraftView.kt's arcDots draws it: centred on the hinge `h`, from the leaf's free
+ * end `e` to where the door shuts (`shut`), the short way round, as dots a pixel long in whole px.
+ * The free end gets none; the shut end gets the last, starting exactly there.
+ */
+export function arcDots(h: Point, e: Point, shut: Point): Seg[] {
+  const r = distance(h, e);
+  const a0 = Math.atan2(e.y - h.y, e.x - h.x);
+  let sweep = Math.atan2(shut.y - h.y, shut.x - h.x) - a0;
+  while (sweep > Math.PI) {
+    sweep -= 2 * Math.PI;
+  }
+  while (sweep < -Math.PI) {
+    sweep += 2 * Math.PI;
+  }
+  const n = Math.max(2, Math.round((Math.abs(sweep) * r) / DOT_STEP_PX));
+  const turn = sweep < 0 ? -1 : 1;
+  const out: Seg[] = [];
+  for (let i = 1; i <= n; i++) {
+    const a = a0 + (sweep * i) / n;
+    const x = i === n ? shut.x : Math.round(h.x + r * Math.cos(a));
+    const y = i === n ? shut.y : Math.round(h.y + r * Math.sin(a));
+    out.push({start: {x, y}, end: {x: x + Math.round(-Math.sin(a) * turn), y: y + Math.round(Math.cos(a) * turn)}});
+  }
+  return out;
 }
 
 /** DraftView's dashes, x0 y0 x1 y1 in turn, as lines; [] if they aren't whole quadruples of numbers. */

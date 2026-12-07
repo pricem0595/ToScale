@@ -26,15 +26,22 @@ export type DraftView = {
 
 /**
  * A label of the session, drawn by Draft's view until Done writes it: its text, its box in page px,
- * and the TextBox textAlign it will have (0 left, 1 centre, 2 right). `id` is its line's.
+ * and the TextBox textAlign it will have (0 left, 1 centre, 2 right). `id` is its line's. A circle's
+ * has its leader too, as lines x0, y0, x1, y1 in turn.
  */
-export type DraftLabel = {id: number; text: string; left: number; top: number; right: number; bottom: number; align: number};
+export type DraftLabel = {id: number; text: string; left: number; top: number; right: number; bottom: number; align: number; leader?: number[]};
 
 /**
- * Draft's settings card (0.12.0): 'start' when it opened by itself, on a page with no scale note,
- * or 'gear' from the toolbar's gear.
+ * The card over Draft's view: its settings card (0.12.0), 'start' when it opened by itself, on a
+ * page with no scale note, or 'gear' from the toolbar's gear; or 'dim', Dim's keypad (0.13.0).
  */
-export type DraftCard = 'start' | 'gear';
+export type DraftCard = 'start' | 'gear' | 'dim';
+
+/**
+ * Dim's keypad: the label tapped, as it reads; the keypad's units (the label's: ft + in for inches
+ * too); what the length is of; and whether the card goes at the top, away from a label low on the page.
+ */
+export type DimCard = {current: string; unit: Unit; what: 'line' | 'door' | 'polygon' | 'circle'; top: boolean};
 
 /**
  * Why the session's scale can't change now: something is drawn this session ('session'), or the
@@ -57,13 +64,19 @@ export type DraftState = {
   lines: number;
   circles: number;
   trims: number;
+  /** Dim's resizes. */
+  dims: number;
+  /** Area labels added this session. */
+  areas: number;
   failed: number;
   labels: DraftLabel[];
   masks: DraftLabel[];
   tool: DraftTool;
   finalizing: boolean;
-  /** The settings card over the view, or null. */
+  /** The card over the view, or null. */
   card: DraftCard | null;
+  /** Dim's keypad, while card is 'dim'. */
+  dim: DimCard | null;
   /** The page had a scale note when Draft opened. */
   noted: boolean;
   scaleLock: ScaleLock;

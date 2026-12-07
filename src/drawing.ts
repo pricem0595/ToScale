@@ -221,8 +221,8 @@ const NEAR_STEP = 16;
  * it back to this line. Else the usual spot, not clear. `marks` is all the page's ink, this line's
  * included.
  */
-export function spotFor(line: Seg, text: string, isClear: (r: Rect) => boolean, marks: Seg[]): Placed {
-  const usual = placeLabelClear(line.start, line.end, text, isClear);
+export function spotFor(line: Seg, text: string, isClear: (r: Rect) => boolean, marks: Seg[], prefer?: LabelSide): Placed {
+  const usual = placeLabelClear(line.start, line.end, text, isClear, prefer);
   if (usual.clear) {
     return usual;
   }

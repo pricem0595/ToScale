@@ -1,6 +1,6 @@
 /**
  * ToScale's view: Draft mode (its native surface, toolbar and bar), Draft's settings card with the
- * Custom scale keypad, and a message card. The root is transparent so the note stays visible around
+ * Custom scale keypad, Dim's keypad, and a message card. The root is transparent so the note stays visible around
  * them (P4); a tap outside a card closes it.
  *
  * E-ink: black on white, no pressed states or animation, and a card never changes size while open
@@ -18,15 +18,16 @@ import {
   cycleDraftSides,
   dismissMessage,
   pickDraftScale,
+  setDimLength,
   setDraftUnit,
   toggleDraftLabels,
 } from './src/flow';
 import type {LabelKind} from './src/labels';
-import {EMPTY_ENTRY, KEY_BACK, KEY_FT, pressKey} from './src/keypad';
+import {EMPTY_ENTRY, KEY_BACK, KEY_FT, entryText, pressKey} from './src/keypad';
 import {SCALE_PRESETS, customScale, scaleText} from './src/settings';
 import {settingsStore} from './src/settingsStore';
 import {BAR_TOP, TOOLBAR_LEFT} from './src/pageLayout';
-import {CONVERTING, DraftLabel, DraftState, DraftView, store} from './src/store';
+import {CONVERTING, DimCard, DraftLabel, DraftState, DraftView, store} from './src/store';
 
 // The prompt card at 75% of 0.6.1's size (Matt, 2026-12-02): keys about 5 mm tall on the Nomad.
 const KEY_W = 72;
@@ -59,8 +60,8 @@ function Key({label, onPress, wide, rows = 1, primary, small}: KeyProps) {
 }
 
 /**
- * Digits, '.', ⌫, ft (feet and inches only) and Set, in a calculator layout. Custom scale uses it
- * without ft; it's kept whole for typed lengths, which are to come back as a Draft tool.
+ * Digits, '.', ⌫, ft (feet and inches only) and Set, in a calculator layout: Dim's lengths, and
+ * Custom scale without ft.
  */
 function Keypad({withFt, onKey, onSet}: {withFt: boolean; onKey: (key: string) => void; onSet: () => void}) {
   const digit = (d: string) => <Key key={d} label={d} onPress={() => onKey(d)} />;
@@ -225,6 +226,46 @@ function DraftSettingsCard({draft, scaleN}: {draft: DraftState; scaleN: number})
   );
 }
 
+/** What Dim's keypad sets, on its info line. */
+const DIM_WHAT: Record<DimCard['what'], string> = {
+  line: 'new length',
+  door: 'new door width',
+  polygon: 'new side: the polygon scales',
+  circle: 'new diameter',
+};
+
+/**
+ * Dim's keypad (0.13.0), over the locked view: type the new length for the label tapped, in its
+ * units (ft and in for an inch label too: 126 is 126 in, 10 ft 6 is 10ft 6in), and Set. The display
+ * shows what the label reads until something is typed. A refusal says why on the info line.
+ */
+function DimKeypadCard({dim}: {dim: DimCard}) {
+  const [entry, setEntry] = useState(EMPTY_ENTRY);
+  const [error, setError] = useState<string | null>(null);
+  const press = (key: string) => {
+    setError(null);
+    setEntry(e => pressKey(e, key, dim.unit));
+  };
+  const set = () => {
+    setDimLength(entry).then(why => setError(why));
+  };
+  const typed = entryText(entry, dim.unit);
+  return (
+    <View style={[styles.card, {width: CARD_W}]} onStartShouldSetResponder={keepTouch}>
+      <View style={styles.header}>
+        <Text style={[styles.display, !typed && styles.placeholder]} numberOfLines={1}>
+          {typed || `now ${dim.current}`}
+        </Text>
+        <CloseButton onPress={closeDraftCard} />
+      </View>
+      <Text style={[styles.info, error ? styles.error : null]} numberOfLines={1}>
+        {error || DIM_WHAT[dim.what]}
+      </Text>
+      <Keypad withFt={dim.unit === 'ftin'} onKey={press} onSet={set} />
+    </View>
+  );
+}
+
 function MessageCard({message}: {message: string}) {
   return (
     <View style={[styles.card, {width: CARD_W}]} onStartShouldSetResponder={keepTouch}>
@@ -255,6 +296,9 @@ const DRAFT_TOOLS: {tool: DraftTool; label: string; icon: number}[] = [
   {tool: 'door', label: 'Door', icon: require('./assets/tool-door.png')},
   {tool: 'offset', label: 'Offset', icon: require('./assets/tool-offset.png')},
   {tool: 'trim', label: 'Trim', icon: require('./assets/tool-trim.png')},
+  {tool: 'dim', label: 'Dim', icon: require('./assets/tool-dim.png')},
+  {tool: 'measure', label: 'Measure', icon: require('./assets/tool-measure.png')},
+  {tool: 'area', label: 'Area', icon: require('./assets/tool-area.png')},
 ];
 const TOOL_ICON_PX = 54;
 /**
@@ -276,6 +320,9 @@ const TOOL_RECTS = DRAFT_TOOLS.flatMap((_, i) => [TOOL_LEFT, TOOL_TOP + i * TOOL
 const UNDO_TOP = TOOL_TOP + DRAFT_TOOLS.length * TOOL_STEP + 24;
 const UNDO_RECT = [TOOL_LEFT, UNDO_TOP, TOOL_LEFT + TOOL_W, UNDO_TOP + TOOL_H];
 const UNDO_ICON = require('./assets/tool-undo.png');
+
+/** How far Dim's keypad keeps off the page's top, or the bar, in dp. */
+const DIM_CARD_INSET = 24;
 
 /** The gear (0.12.0), under Undo: the settings card. The native view takes its taps too. */
 const GEAR_TOP = UNDO_TOP + TOOL_STEP;
@@ -364,8 +411,8 @@ const DraftToolbar = memo(function DraftToolbar() {
 /**
  * Draft mode (0.9.0): the see-through native surface over the page, a bar across the bottom bar's
  * strip, where nobody draws (Done, Labels, and the scale and length step), a toolbar over the note
- * toolbar's strip (0.11.0), and the settings card when it's up (0.12.0), centred on the page area
- * over a backdrop that takes every other touch.
+ * toolbar's strip (0.11.0), and a card when one is up, over a backdrop that takes every other
+ * touch: the settings (0.12.0), centred on the page area, or Dim's keypad (0.13.0).
  */
 function DraftSurface() {
   const {draft} = useSyncExternalStore(store.subscribe, store.get);
@@ -380,6 +427,12 @@ function DraftSurface() {
   }
   if (draft && draft.trims) {
     parts.push(plural(draft.trims, 'trim'));
+  }
+  if (draft && draft.dims) {
+    parts.push(`${draft.dims} resized`);
+  }
+  if (draft && draft.areas) {
+    parts.push(plural(draft.areas, 'area'));
   }
   if (draft && draft.failed) {
     parts.push(`${draft.failed} not written`);
@@ -402,7 +455,14 @@ function DraftSurface() {
           {parts.join(' · ')}
         </Text>
       </View>
-      {card && v ? (
+      {card && v && card.card === 'dim' && card.dim ? (
+        // Dim's keypad on the half of the page away from the label, so what changes stays in view.
+        <Pressable
+          style={[styles.cardLayer, card.dim.top ? styles.atTop : styles.atBottom, {paddingVertical: DIM_CARD_INSET, paddingRight: (SCREEN_W - TOOLBAR_LEFT) / r, paddingBottom: (SCREEN_H - BAR_TOP) / r + DIM_CARD_INSET}]}
+          onPress={closeDraftCard}>
+          <DimKeypadCard dim={card.dim} />
+        </Pressable>
+      ) : card && v ? (
         <Pressable style={[styles.cardLayer, {paddingRight: (SCREEN_W - TOOLBAR_LEFT) / r, paddingBottom: (SCREEN_H - BAR_TOP) / r}]} onPress={closeDraftCard}>
           <DraftSettingsCard draft={card} scaleN={v.scaleN} />
         </Pressable>
@@ -430,6 +490,7 @@ function App(): React.JSX.Element | null {
 
 const styles = StyleSheet.create({
   root: {flex: 1, backgroundColor: 'transparent', alignItems: 'center', paddingVertical: 48},
+  atTop: {justifyContent: 'flex-start'},
   atBottom: {justifyContent: 'flex-end'},
   cardLayer: {...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent'},
   card: {backgroundColor: '#ffffff', borderColor: '#000000', borderWidth: 2, padding: PAD},

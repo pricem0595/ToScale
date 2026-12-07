@@ -167,11 +167,13 @@ export const SLIDE_TS = [0.35, 0.65, 0.2, 0.8];
 
 /**
  * Every spot a line's label may take, best first: the usual side's middle, the other side's
- * middle, then along the usual side and along the other.
+ * middle, then along the usual side and along the other. `prefer` makes the other side the usual
+ * one, if it's one of the line's two.
  */
-export function labelSpots(a: Point, b: Point, text: string): LabelBox[] {
+export function labelSpots(a: Point, b: Point, text: string, prefer?: LabelSide): LabelBox[] {
   const w = labelWidth(text);
-  const [first, second] = sidesFor(a, b);
+  const sides = sidesFor(a, b);
+  const [first, second] = prefer === sides[1] ? [sides[1], sides[0]] : sides;
   const at = (side: LabelSide, t: number): LabelBox => ({rect: sideRect(a, b, w, LABEL_H, LABEL_GAP, side, t), align: ALIGN[side], side});
   return [at(first, 0.5), at(second, 0.5), ...SLIDE_TS.map(t => at(first, t)), ...SLIDE_TS.map(t => at(second, t))];
 }
@@ -180,8 +182,8 @@ export function labelSpots(a: Point, b: Point, text: string): LabelBox[] {
  * The first of labelSpots that is on the drawing area and that `isClear` accepts. If none is,
  * placeLabel's spot, with clear false.
  */
-export function placeLabelClear(a: Point, b: Point, text: string, isClear: (r: Rect) => boolean): {box: LabelBox; clear: boolean} {
-  for (const box of labelSpots(a, b, text)) {
+export function placeLabelClear(a: Point, b: Point, text: string, isClear: (r: Rect) => boolean, prefer?: LabelSide): {box: LabelBox; clear: boolean} {
+  for (const box of labelSpots(a, b, text, prefer)) {
     if (fitsDrawingArea(box.rect) && isClear(box.rect)) {
       return {box, clear: true};
     }
@@ -220,6 +222,47 @@ export function isLabelOf(rect: Rect, text: string, a: Point, b: Point, f = 1): 
         return Math.abs(rect.top - e.top) <= tol && Math.abs(cx(rect) - cx(e)) <= tol;
     }
   });
+}
+
+/**
+ * A circle's diameter label (Matt, 2026-12-06): on a leader from the circle's edge, out at 45°
+ * along a line from its centre, then a short flat shoulder, then "Ø6ft" beside the shoulder's end.
+ * Diameters only, no radius. These are the diagonal's lengths tried, and the shoulder's; the box
+ * starts LEADER_GAP past the shoulder (the note pads the text inside it a further 15 px).
+ */
+export const LEADER_PX = [36, 72];
+export const SHOULDER_PX = 24;
+const LEADER_GAP = 2;
+
+/** A circle label's spot: its box, and its leader as points from the circle's edge out (tip, elbow, end). */
+export type LeaderSpot = {box: LabelBox; path: Point[]};
+
+/**
+ * Every spot a circle's label may take, best first: up and right, up and left, down and right, down
+ * and left, on the short leader, then on the long one. The box is right of a shoulder going right
+ * (left-aligned), left of one going left (right-aligned), centred on it.
+ */
+export function leaderSpots(c: Point, r: number, text: string): LeaderSpot[] {
+  const w = labelWidth(text);
+  const k = Math.SQRT1_2;
+  const out: LeaderSpot[] = [];
+  for (const len of LEADER_PX) {
+    for (const [ux, uy] of [
+      [1, -1],
+      [-1, -1],
+      [1, 1],
+      [-1, 1],
+    ]) {
+      const tip = {x: Math.round(c.x + ux * k * r), y: Math.round(c.y + uy * k * r)};
+      const elbow = {x: Math.round(c.x + ux * k * (r + len)), y: Math.round(c.y + uy * k * (r + len))};
+      const end = {x: elbow.x + ux * SHOULDER_PX, y: elbow.y};
+      const top = end.y - LABEL_H / 2;
+      const rect = ux > 0 ? {left: end.x + LEADER_GAP, top, right: end.x + LEADER_GAP + w, bottom: top + LABEL_H} : {left: end.x - LEADER_GAP - w, top, right: end.x - LEADER_GAP, bottom: top + LABEL_H};
+      const side: LabelSide = ux > 0 ? 'right' : 'left';
+      out.push({box: {rect, align: ALIGN[side], side}, path: [tip, elbow, end]});
+    }
+  }
+  return out;
 }
 
 /**

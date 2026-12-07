@@ -1,6 +1,6 @@
 /**
- * Reading and changing a straight line on the open page. Every call here was measured on the
- * Nomad first; the comments say what each choice avoids.
+ * Reading and changing a straight line (and, for Dim, a circle) on the open page. Every call here
+ * was measured on the Nomad first; the comments say what each choice avoids.
  */
 import {PluginCommAPI, PluginFileAPI} from 'sn-plugin-lib';
 import type {Point} from './geometry';
@@ -186,4 +186,74 @@ export async function setLinePoints(geometry: any, start: Point, end: Point): Pr
     await PluginCommAPI.setLassoBoxState(2);
   }
   return done;
+}
+
+/** Where round a circle's edge selectCircle tries its lasso box: right, bottom, left, top, then between. */
+const CIRCLE_TURNS = [0, 0.5, 1, 1.5, 0.25, 0.75, 1.25, 1.75].map(t => t * Math.PI);
+
+/**
+ * Lasso exactly the circle round `c`, `r` px to its edge, and return the editor's copy of its
+ * geometry, or null: a small box on its edge, as selectLine's on a line, tried round the circle
+ * until the lasso holds only it.
+ */
+export async function selectCircle(c: Point, r: number): Promise<any | null> {
+  const tries: any[] = [];
+  for (const t of CIRCLE_TURNS) {
+    const x = c.x + r * Math.cos(t);
+    const y = c.y + r * Math.sin(t);
+    const rect = {left: Math.floor(x - LASSO_HALF), top: Math.floor(y - LASSO_HALF), right: Math.ceil(x + LASSO_HALF), bottom: Math.ceil(y + LASSO_HALF)};
+    await PluginCommAPI.lassoElements(rect);
+    const els: any[] = ok(await PluginCommAPI.getLassoElements()) || [];
+    const caught = els.length;
+    els.forEach(recycle);
+    tries.push({t: Math.round((t * 180) / Math.PI), caught});
+    if (caught === 1) {
+      const geos: any[] = ok(await PluginCommAPI.getLassoGeometries()) || [];
+      const g = geos.find(q => q && q.type === 'GEO_circle');
+      const gc = g && g.ellipseCenterPoint;
+      if (gc && Math.abs(gc.x - c.x) <= 3 && Math.abs(gc.y - c.y) <= 3) {
+        log('selectCircle', {c, r, tries, major: g.ellipseMajorAxisRadius, minor: g.ellipseMinorAxisRadius});
+        return g;
+      }
+      tries[tries.length - 1].geos = geos.map(q => q && q.type);
+    }
+    if (caught > 0) {
+      await PluginCommAPI.setLassoBoxState(2);
+    }
+  }
+  log('selectCircle.failed', {c, r, tries});
+  return null;
+}
+
+/**
+ * Move and resize the selected circle `g` (from selectCircle, whose radius on the page was `r`) to
+ * centre `c` and radius `rNew`: modifyLassoGeometry, an editor edit like setLinePoints', so one note
+ * Undo puts it back. Its axes are scaled as read, whatever unit the note keeps them in.
+ */
+export async function setCircle(g: any, r: number, c: Point, rNew: number): Promise<boolean> {
+  const f = rNew / r;
+  const major = Number(g.ellipseMajorAxisRadius) || 0;
+  const minor = Number(g.ellipseMinorAxisRadius) || major;
+  const res: any = await PluginCommAPI.modifyLassoGeometry({...g, ellipseCenterPoint: {x: c.x, y: c.y}, ellipseMajorAxisRadius: major * f, ellipseMinorAxisRadius: minor * f});
+  const done = !!(res && res.success && res.result);
+  log('setCircle', {c, rNew, major: major * f, done, error: res && res.error});
+  if (!done) {
+    await PluginCommAPI.setLassoBoxState(2);
+  }
+  return done;
+}
+
+/** The page's circles as stored, centre and both axes as read, within `px` of centre `c`: to check an edit landed. */
+export async function circlesNear(path: string, page: number, c: Point, px = 3): Promise<{c: Point; major: number; minor: number}[]> {
+  const all: any[] = ok(await PluginFileAPI.getElements(page, path)) || [];
+  const out: {c: Point; major: number; minor: number}[] = [];
+  for (const el of all) {
+    const g = el && el.type === 700 ? el.geometry : null;
+    const gc = g && g.ellipseCenterPoint;
+    if (gc && Math.abs(gc.x - c.x) <= px && Math.abs(gc.y - c.y) <= px) {
+      out.push({c: {x: gc.x, y: gc.y}, major: Number(g.ellipseMajorAxisRadius), minor: Number(g.ellipseMinorAxisRadius)});
+    }
+  }
+  all.forEach(recycle);
+  return out;
 }

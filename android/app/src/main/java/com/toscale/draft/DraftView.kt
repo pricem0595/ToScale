@@ -13,6 +13,7 @@ import android.view.MotionEvent
 import android.view.View
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReactContext
+import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.math.BigDecimal
 import kotlin.math.abs
@@ -40,7 +41,13 @@ import kotlin.math.sin
  * [CIRCLE] draw a rectangle corner to corner, a regular polygon from its centre to a corner ([sides]
  * of them), and a circle from its centre, sized in whole length steps; the shapes' sides are lines
  * like any other. With [OFFSET] a press on a line or circle and a drag makes a parallel copy a whole
- * number of steps off ([aimOffset]). Ends and corners snap to lines' ends, midpoints and crossings
+ * number of steps off ([aimOffset]). With [DIM] a tap goes to JS ("ToScaleDraftDim"), which opens a
+ * keypad for the label there and gives back the edit ([applyEdit]): lines and circles moved or
+ * resized, a page's one painted over where it was until Done changes it. With [MEASURE] a drag
+ * between two points that snap reads the distance (and the angle between, or the gap across, the
+ * lines it starts and ends on), and a tap reads a line's length or a circle's diameter; it draws
+ * nothing ([measureNow]). With [AREA] a tap goes to JS, which labels the shape round it with its
+ * area ([applyEdit] makes that an Undo step with nothing drawn). Ends and corners snap to lines' ends, midpoints and crossings
  * ([snapAt]). It also takes the taps on
  * Draft's toolbar, whose icons React Native draws under it ([toolRects]), and frames the tool in
  * use; on its Undo button ([undoRect]), which takes the last line or trim back ([undo]); and on its
@@ -182,9 +189,10 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
     /**
      * A label of the session, drawn as the note will draw it once Done writes it: [text] in a box
      * [l] [t] [r] [b] (screen px), at the TextBox textAlign [align] (0 left, 1 centre, 2 right),
-     * centred down. [id] is its line's.
+     * centred down. [id] is its line's. A circle's has its [leader], x0 y0 x1 y1 in turn, drawn in
+     * the dashes' ink as the note will.
      */
-    class Label(val id: Int, val text: String, val l: Float, val t: Float, val r: Float, val b: Float, val align: Int)
+    class Label(val id: Int, val text: String, val l: Float, val t: Float, val r: Float, val b: Float, val align: Int, val leader: DoubleArray? = null)
 
     /** The session's labels, from JS (store.ts DraftLabel). [undo] drops the undone line's at once. */
     var labels: List<Label> = emptyList()
@@ -307,7 +315,8 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
      * to snap to so the wall can go on there. A piece Trim left of the page's line [page] (an index
      * into [pageSegs]; -1 for others) isn't drawn: the note shows it. [w] is its ink width when it
      * isn't the note's pen's (an offset of a page line), else 0. A circle has [circ] (x y r) and
-     * its centre as [seg]; it is never a line.
+     * its centre as [seg]; it is never a line. A page line Dim moved or resized is [moved]: it is
+     * drawn (in [w]) where it now goes, and where it was is painted over until Done moves it.
      */
     private class Kept(
         val id: Int,
@@ -318,20 +327,31 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         val page: Int = -1,
         val w: Double = 0.0,
         val circ: DoubleArray? = null,
+        val moved: Boolean = false,
     )
 
     /** The lines there are now, of this session and pieces of the page's that Trim cut. */
     private val kept = mutableListOf<Kept>()
     private var nextId = 1
 
-    /** The page's lines Trim cut ([pageSegs] indices): their pieces are in [kept] instead. */
+    /** The page's lines Trim cut or Dim changed ([pageSegs] indices): what's left of them is in [kept] instead. */
     private val cutPages = mutableSetOf<Int>()
 
+    /** The page's circles Dim changed ([pageCircles] indices, by 4): painted over; their new selves are in [kept]. */
+    private val cutCircles = mutableSetOf<Int>()
+
     /**
-     * One step for Undo: a line drawn, or a trim. [added] went into [kept] and [removed] came out;
-     * [cutPage] is the page line it first cut, or -1. [id] goes to JS with it, and with its undo.
+     * One step for Undo: a line drawn, a shape, a trim or a Dim. [added] went into [kept] and
+     * [removed] came out; [cutPages] and [cutCircles] are the page's lines and circles it first took
+     * out. [id] goes to JS with it, and with its undo.
      */
-    private class Action(val id: Int, val added: List<Kept>, val removed: List<Kept>, val cutPage: Int)
+    private class Action(
+        val id: Int,
+        val added: List<Kept>,
+        val removed: List<Kept>,
+        val cutPages: List<Int> = emptyList(),
+        val cutCircles: List<Int> = emptyList(),
+    )
 
     /** This session's steps, oldest first: Undo takes back the last. */
     private val history = mutableListOf<Action>()
@@ -345,6 +365,14 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
     /** Trim's pen is down, and what it would take out there (or null: no line). */
     private var trimming = false
     private var cut: Cut? = null
+
+    /** Measure's pen is down: from [x0] [y0] to [x1] [y1], reading [measureText]. */
+    private var measuring = false
+    /** What Measure read last, x0 y0 x1 y1, shown with [measureText] until the pen next goes down. */
+    private var measured: DoubleArray? = null
+    private var measureText = ""
+    private var downX = 0.0
+    private var downY = 0.0
 
     /** The tool of the shape or offset being drawn ([RECT], [POLYGON], [CIRCLE], [OFFSET]), or -1. */
     private var shapeTool = -1
@@ -409,10 +437,12 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        current = java.lang.ref.WeakReference(this)
         if (fastInk) fullUiAuto(true)
     }
 
     override fun onDetachedFromWindow() {
+        if (current?.get() === this) current = null
         fullUiAuto(false)
         super.onDetachedFromWindow()
     }
@@ -440,9 +470,10 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (locked) {
-            if (active || trimming) {
+            if (active || trimming || measuring) {
                 active = false
                 trimming = false
+                measuring = false
                 cut = null
                 shapeTool = -1
                 invalidate()
@@ -466,6 +497,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                 if (hit >= 0) {
                     if (hit != tool) {
                         tool = hit
+                        measured = null
                         invalidate()
                         sendTool()
                     }
@@ -478,6 +510,26 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                 if ((penOnly && !pen) || sx >= areaRight || sy >= areaBottom) {
                     Log.i(TAG, "down ignored: tool $type at ${sx.toInt()},${sy.toInt()}")
                     return false
+                }
+                measured = null
+                if (tool == MEASURE) {
+                    measuring = true
+                    moves = 0
+                    downX = sx
+                    downY = sy
+                    t0 = SystemClock.uptimeMillis()
+                    setStart(sx, sy)
+                    aimMeasure(sx, sy)
+                    invalidate()
+                    return true
+                }
+                if (tool == DIM || tool == AREA) {
+                    // JS finds the label (Dim) or the shape (Area) under the pen, or calls [hint].
+                    val map = Arguments.createMap()
+                    map.putDouble("x", sx)
+                    map.putDouble("y", sy)
+                    emit(if (tool == DIM) DIM_EVENT else AREA_EVENT, map)
+                    return true
                 }
                 if (tool == TRIM) {
                     // What would go shows while the pen is down; it goes when the pen lifts.
@@ -538,6 +590,12 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
+                if (measuring) {
+                    moves++
+                    aimMeasure(sx, sy)
+                    invalidate()
+                    return true
+                }
                 if (trimming) {
                     cut = trimAt(sx, sy)
                     invalidate()
@@ -549,6 +607,16 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                 invalidate()
             }
             MotionEvent.ACTION_UP -> {
+                if (measuring) {
+                    measuring = false
+                    if (hypot(sx - downX, sy - downY) < MIN_LINE_PX) measureAt(sx, sy) else {
+                        aimMeasure(sx, sy)
+                        measured = doubleArrayOf(x0, y0, x1, y1)
+                        sendMeasure("drag")
+                    }
+                    invalidate()
+                    return true
+                }
                 if (trimming) {
                     trimming = false
                     val c = trimAt(sx, sy)
@@ -580,7 +648,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                     }
                     kept.add(k)
                     pointsCache = null
-                    history.add(Action(k.id, listOf(k), emptyList(), -1))
+                    history.add(Action(k.id, listOf(k), emptyList()))
                     send(k)
                 }
                 invalidate()
@@ -588,6 +656,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
             MotionEvent.ACTION_CANCEL -> {
                 active = false
                 trimming = false
+                measuring = false
                 cut = null
                 shapeTool = -1
                 invalidate()
@@ -610,7 +679,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
     private inline fun eachCircle(f: (Double, Double, Double) -> Unit) {
         var i = 0
         while (i + 3 < pageCircles.size) {
-            f(pageCircles[i], pageCircles[i + 1], pageCircles[i + 2])
+            if (i / 4 !in cutCircles) f(pageCircles[i], pageCircles[i + 1], pageCircles[i + 2])
             i += 4
         }
         for (k in kept) k.circ?.let { f(it[0], it[1], it[2]) }
@@ -646,15 +715,17 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
     }
 
     /**
-     * Takes back the last step, a line drawn (and its label) or a trim: off this view at once, and JS
+     * Takes back the last step, a line drawn (and its label), a trim or a Dim: off this view at once, and JS
      * takes it back too ("ToScaleDraftUndo", {id}). None of it is in the note yet. Not mid-stroke.
      */
     private fun undo() {
-        if (active || trimming) return
+        if (active || trimming || measuring) return
         val a = history.removeLastOrNull() ?: return
+        measured = null
         kept.removeAll(a.added)
         kept.addAll(a.removed)
-        if (a.cutPage >= 0) cutPages.remove(a.cutPage)
+        cutPages.removeAll(a.cutPages.toSet())
+        cutCircles.removeAll(a.cutCircles.toSet())
         pointsCache = null
         val gone = a.added.map { it.id }.toSet()
         labels = labels.filter { it.id !in gone }
@@ -662,6 +733,179 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         map.putInt("id", a.id)
         emit(UNDO_EVENT, map)
     }
+
+    /**
+     * Measure's end for a pen at (x, y): onto a point to snap to, else onto a line or circle within
+     * reach, else where the pen is; no length steps or angle snapping, so it reads what is there.
+     * Then what it reads ([measureNow]).
+     */
+    private fun aimMeasure(rx: Double, ry: Double) {
+        val x = rx.coerceIn(0.0, areaRight - 1.0)
+        val y = ry.coerceIn(0.0, areaBottom - 1.0)
+        val end = snapAt(x, y, doubleArrayOf(x0, y0))
+        val on = if (end == null) nearestOnLine(x, y, true) else null
+        endSnapped = end != null || on != null
+        endMark = end?.get(2)?.toInt() ?: if (on != null) SNAP_ON else -1
+        x1 = end?.get(0) ?: on?.get(0) ?: Math.round(x).toDouble()
+        y1 = end?.get(1) ?: on?.get(1) ?: Math.round(y).toDouble()
+        measureText = measureNow()
+    }
+
+    /**
+     * The one line within [px] of (x, y), x0 y0 x1 y1; null if none, or if lines running different
+     * ways are that near (a corner), so Measure reads no angle from a corner.
+     */
+    private fun lineAt(x: Double, y: Double, px: Double): DoubleArray? {
+        var found: DoubleArray? = null
+        var many = false
+        eachSeg { ax, ay, bx, by ->
+            if (hypot(bx - ax, by - ay) >= 1 && pointSegDistance(x, y, ax, ay, bx, by) <= px) {
+                val f = found
+                if (f == null) {
+                    found = doubleArrayOf(ax, ay, bx, by)
+                } else {
+                    val cross = (f[2] - f[0]) * (by - ay) - (f[3] - f[1]) * (bx - ax)
+                    if (abs(cross) > 1e-6 * hypot(f[2] - f[0], f[3] - f[1]) * hypot(bx - ax, by - ay)) many = true
+                }
+            }
+        }
+        return if (many) null else found
+    }
+
+    /**
+     * What Measure reads from [x0] [y0] to [x1] [y1]: the distance, with its angle when that isn't a
+     * multiple of 45°. If it starts on one line and ends on another, the angle between them (and the
+     * angle on the other side), or for parallel lines the gap between them, square across.
+     */
+    private fun measureNow(): String {
+        val d = hypot(x1 - x0, y1 - y0)
+        // Tidied as a line's label is ([tidyValue]): within read-back error of a whole step, that step.
+        val parts = mutableListOf(labelText(tidyValue(x0, y0, x1, y1).first, metric))
+        if (d >= MIN_LINE_PX) {
+            val deg = Math.toDegrees(atan2(-(y1 - y0), x1 - x0)).let { if (it < 0) it + 360 else it }
+            if (abs(deg / 45.0 - Math.round(deg / 45.0)) * 45.0 > 0.5) parts.add("${Math.round(deg) % 360}°")
+        }
+        val a = if (startSnapped) lineAt(x0, y0, ON_LINE_PX) else null
+        val b = if (endSnapped) lineAt(x1, y1, ON_LINE_PX) else null
+        if (a != null && b != null && !(a contentEquals b)) {
+            val ua = atan2(a[3] - a[1], a[2] - a[0])
+            val ub = atan2(b[3] - b[1], b[2] - b[0])
+            var between = Math.toDegrees(abs(ua - ub)) % 180.0
+            if (between > 90) between = 180 - between
+            if (between < PARALLEL_DEG) {
+                val len = hypot(b[2] - b[0], b[3] - b[1])
+                val gap = abs((x0 - b[0]) * (b[3] - b[1]) - (y0 - b[1]) * (b[2] - b[0])) / len
+                parts.add("gap ${labelText(tidyValue(0.0, 0.0, gap, 0.0).first, metric)}")
+            } else {
+                val r = Math.round(between * 10) / 10.0
+                parts.add("∠ ${num(r)}° / ${num(Math.round((180 - between) * 10) / 10.0)}°")
+            }
+        }
+        return parts.joinToString("   ")
+    }
+
+    /**
+     * A tap with Measure: the length of the line under the pen (with its angle when that isn't a
+     * multiple of 45°), or the diameter of the circle; shown along it. Else a hint.
+     */
+    private fun measureAt(x: Double, y: Double) {
+        var bestD = SNAP_PX
+        var seg: DoubleArray? = null
+        var circ: DoubleArray? = null
+        eachSeg { ax, ay, bx, by ->
+            val d = pointSegDistance(x, y, ax, ay, bx, by)
+            if (d <= bestD) {
+                bestD = d
+                seg = doubleArrayOf(ax, ay, bx, by)
+            }
+        }
+        eachCircle { cx, cy, r ->
+            val d = abs(hypot(x - cx, y - cy) - r)
+            if (d <= bestD) {
+                bestD = d
+                circ = doubleArrayOf(cx, cy, r)
+                seg = null
+            }
+        }
+        val l = seg
+        val c = circ
+        when {
+            l != null -> {
+                x0 = l[0]; y0 = l[1]; x1 = l[2]; y1 = l[3]
+                startSnapped = false
+                endSnapped = false
+                measureText = measureNow()
+            }
+            c != null -> {
+                x0 = c[0] - c[2]; y0 = c[1]; x1 = c[0] + c[2]; y1 = c[1]
+                startSnapped = false
+                endSnapped = false
+                measureText = "Ø${labelText(toValue(2 * c[2]), metric)}"
+            }
+            else -> {
+                showHint("Drag between two points, or tap a line", x, y)
+                return
+            }
+        }
+        measured = doubleArrayOf(x0, y0, x1, y1)
+        sendMeasure(if (c != null) "circle" else "line")
+    }
+
+    /** Tells JS what Measure read ("ToScaleDraftMeasure"), for the log. */
+    private fun sendMeasure(how: String) {
+        val m = measured ?: return
+        val map = Arguments.createMap()
+        map.putString("how", how)
+        map.putString("text", measureText)
+        map.putDouble("x0", m[0])
+        map.putDouble("y0", m[1])
+        map.putDouble("x1", m[2])
+        map.putDouble("y1", m[3])
+        emit(MEASURE_EVENT, map)
+    }
+
+    /**
+     * A Dim, worked out by JS (flow.ts, dim.ts): one Undo step [id] that takes the kept lines and
+     * circles [remove] (their ids) out of the session, and the page's lines [cutPages] and circles
+     * [cutCircles] (indices) off this view, and puts [add] in: each with its id, x0 y0 x1 y1 (a
+     * circle: cx cy r, its centre as its line), and dashes, arc dots and shut point if it has them;
+     * its page line (page, and moved), and its ink width w, else the width of the kept line [from]
+     * it replaces. JS has the step already, so nothing is sent back. False, changing nothing, if a
+     * line to remove isn't here or the pen is down.
+     */
+    fun applyEdit(e: ReadableMap): Boolean {
+        if (active || trimming) return false
+        val ids = e.getArray("remove")?.toArrayList()?.map { (it as Double).toInt() } ?: emptyList()
+        val removed = ids.map { id -> kept.firstOrNull { it.id == id } ?: return false }
+        val nums = { key: String -> e.getArray(key)?.toArrayList()?.map { (it as Double).toInt() } ?: emptyList() }
+        val pages = nums("cutPages").filter { it !in cutPages }
+        val circles = nums("cutCircles").filter { it !in cutCircles }
+        val added = mutableListOf<Kept>()
+        val adds = e.getArray("add")
+        for (i in 0 until (adds?.size() ?: 0)) {
+            val m = adds!!.getMap(i) ?: continue
+            val arr = { key: String -> if (m.hasKey(key) && !m.isNull(key)) m.getArray(key)?.toArrayList()?.map { (it as Double) }?.toDoubleArray() else null }
+            val from = if (m.hasKey("from")) m.getInt("from") else -1
+            val w = if (m.hasKey("w") && m.getDouble("w") > 0) m.getDouble("w") else removed.firstOrNull { it.id == from }?.w ?: 0.0
+            val circ = arr("circ")
+            val seg = if (circ != null) doubleArrayOf(circ[0], circ[1], circ[0], circ[1]) else doubleArrayOf(m.getDouble("x0"), m.getDouble("y0"), m.getDouble("x1"), m.getDouble("y1"))
+            val page = if (m.hasKey("page")) m.getInt("page") else -1
+            added.add(Kept(m.getInt("id"), seg, arr("dashes"), arr("arc"), arr("shut"), page, w, circ, page >= 0))
+        }
+        kept.removeAll(removed)
+        kept.addAll(added)
+        cutPages.addAll(pages)
+        cutCircles.addAll(circles)
+        pointsCache = null
+        history.add(Action(e.getInt("id"), added, removed, pages, circles))
+        val gone = removed.map { it.id }.toSet()
+        labels = labels.filter { it.id !in gone }
+        invalidate()
+        return true
+    }
+
+    /** A hint by the pen (JS's, for Dim: "Tap a label"). */
+    fun hintAt(text: String, x: Double, y: Double) = showHint(text, x, y)
 
     /**
      * The part of a line Trim takes out for a pen at (x, y): of the nearest line within [SNAP_PX]
@@ -787,14 +1031,16 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         }
         val id = nextId++
         val dashed = c.k?.dashes != null
-        val added = pieces.map { p -> Kept(nextId++, p, if (dashed) dashLayout(p[0], p[1], p[2], p[3]) else null, null, null, c.page) }
+        val moved = c.k?.moved ?: false
+        val w = c.k?.w ?: 0.0
+        val added = pieces.map { p -> Kept(nextId++, p, if (dashed) dashLayout(p[0], p[1], p[2], p[3]) else null, null, null, c.page, w, moved = moved) }
         val removed = listOfNotNull(c.k)
         val cutPage = if (c.k == null) c.page else -1
         kept.removeAll(removed)
         kept.addAll(added)
         if (cutPage >= 0) cutPages.add(cutPage)
         pointsCache = null
-        history.add(Action(id, added, removed, cutPage))
+        history.add(Action(id, added, removed, if (cutPage >= 0) listOf(cutPage) else emptyList()))
         val gone = removed.map { it.id }.toSet()
         labels = labels.filter { it.id !in gone }
         val map = Arguments.createMap()
@@ -1441,7 +1687,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         }
         i = 0
         while (i + 3 < pageCircles.size) {
-            val d = abs(hypot(x - pageCircles[i], y - pageCircles[i + 1]) - pageCircles[i + 2])
+            val d = if (i / 4 in cutCircles) Double.MAX_VALUE else abs(hypot(x - pageCircles[i], y - pageCircles[i + 1]) - pageCircles[i + 2])
             if (d <= bestD) {
                 bestD = d
                 best = Source(null, -1, i / 4, null, pageCircles.copyOfRange(i, i + 3), false, pageCircles[i + 3])
@@ -1454,7 +1700,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
             val d = if (c != null) abs(hypot(x - c[0], y - c[1]) - c[2]) else pointSegDistance(x, y, k.seg[0], k.seg[1], k.seg[2], k.seg[3])
             if (d <= bestD) {
                 bestD = d
-                val w = if (k.page >= 0) segW.getOrElse(k.page) { 0.0 } else k.w
+                val w = if (k.page >= 0 && !k.moved) segW.getOrElse(k.page) { 0.0 } else k.w
                 best = Source(k, k.page, -1, if (c == null) k.seg else null, c, k.dashes != null, w)
             }
         }
@@ -1593,7 +1839,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         val id = nextId++
         kept.addAll(added)
         pointsCache = null
-        history.add(Action(id, added, emptyList(), -1))
+        history.add(Action(id, added, emptyList()))
         val map = Arguments.createMap()
         map.putInt("id", id)
         map.putString("kind", TOOL_NAMES[shapeTool])
@@ -1658,10 +1904,10 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         }
     }
 
-    /** Draws a live label by (x, y), on white. */
+    /** Draws a live label by (x, y), on white, kept left of the toolbar ([areaRight]). */
     private fun drawLive(canvas: Canvas, label: String, x: Float, y: Float) {
         val w = text.measureText(label)
-        val tx = (x + 28f).coerceAtMost(width - w - 12f).coerceAtLeast(8f)
+        val tx = (x + 28f).coerceAtMost(minOf(width, areaRight - at[0]) - w - 12f).coerceAtLeast(8f)
         val ty = (y - 28f).coerceAtLeast(48f)
         canvas.drawRect(tx - 6f, ty - 34f, tx + w + 6f, ty + 10f, textBack)
         canvas.drawText(label, tx, ty, text)
@@ -1778,8 +2024,24 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
      * pen strokes, dashes) stays painted over until Done.
      */
     private fun drawCuts(canvas: Canvas, ox: Float, oy: Float) {
-        if (cutPages.isEmpty() && masks.isEmpty()) return
+        if (cutPages.isEmpty() && cutCircles.isEmpty() && masks.isEmpty()) return
         val clip = Path()
+        // Rings round circles Dim changed: joined into the clip last, as a union, since a ring has a hole.
+        val rings = mutableListOf<Path>()
+        for (n in cutCircles) {
+            // A circle Dim changed: painted over all round, as wide as its ink and the soft edge.
+            if (n * 4 + 3 >= pageCircles.size) continue
+            val cx = pageCircles[n * 4].toFloat() - ox
+            val cy = pageCircles[n * 4 + 1].toFloat() - oy
+            val r = pageCircles[n * 4 + 2].toFloat()
+            val half = (pageCircles[n * 4 + 3] / 2 + BLANK_PAD_PX).toFloat()
+            blank.strokeWidth = 2 * half
+            canvas.drawCircle(cx, cy, r, blank)
+            rings.add(Path().apply {
+                addCircle(cx, cy, r + half, Path.Direction.CW)
+                addCircle(cx, cy, maxOf(0f, r - half), Path.Direction.CCW)
+            })
+        }
         for (n in cutPages) {
             val s = pageSegs.copyOfRange(n * 4, n * 4 + 4)
             val len = hypot(s[2] - s[0], s[3] - s[1])
@@ -1787,7 +2049,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
             val ux = (s[2] - s[0]) / len
             val uy = (s[3] - s[1]) / len
             val along = { x: Double, y: Double -> ((x - s[0]) * ux + (y - s[1]) * uy).coerceIn(0.0, len) }
-            val left = kept.filter { it.page == n }.map {
+            val left = kept.filter { it.page == n && !it.moved }.map {
                 val p = along(it.seg[0], it.seg[1])
                 val q = along(it.seg[2], it.seg[3])
                 doubleArrayOf(minOf(p, q), maxOf(p, q))
@@ -1810,6 +2072,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
             canvas.drawRect(l, t, r, b, blankFill)
             clip.addRect(l, t, r, b, Path.Direction.CW)
         }
+        for (ring in rings) clip.op(ring, Path.Op.UNION)
         canvas.save()
         canvas.clipPath(clip)
         val line = { s: DoubleArray, w: Double ->
@@ -1823,10 +2086,14 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
             if (n !in cutPages && w > 0) line(pageSegs.copyOfRange(i, i + 4), w)
             i += 4
         }
-        for (k in kept) if (k.page >= 0) line(k.seg, segW.getOrElse(k.page) { 1.0 })
+        for (k in kept) if (k.page >= 0 && !k.moved) line(k.seg, segW.getOrElse(k.page) { 1.0 })
         // The page's circles too: a cut line's end can be painted over just past where it meets one.
         i = 0
         while (i + 3 < pageCircles.size) {
+            if (i / 4 in cutCircles) {
+                i += 4
+                continue
+            }
             pageInk.strokeWidth = pageCircles[i + 3].toFloat()
             canvas.drawCircle(pageCircles[i].toFloat() - ox, pageCircles[i + 1].toFloat() - oy, pageCircles[i + 2].toFloat(), pageInk)
             i += 4
@@ -1865,7 +2132,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         }
         drawCuts(canvas, ox, oy)
         for (k in kept) {
-            if (k.page >= 0) continue
+            if (k.page >= 0 && !k.moved) continue
             val l = k.seg
             val d = k.dashes
             val paint = when {
@@ -1886,6 +2153,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         for (lb in labels) {
             val at = labelAt(lb)
             canvas.drawText(lb.text, at[0] - ox, at[1] - oy, labelInk)
+            lb.leader?.let { drawSegs(canvas, it, ox, oy) }
         }
         if (history.isEmpty() && undoRect.size == 4) {
             canvas.drawRect(undoRect[0] - ox, undoRect[1] - oy, undoRect[2] - ox, undoRect[3] - oy, dim)
@@ -1906,6 +2174,17 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                 (c.seg[0] + ux * c.lo).toFloat() - ox, (c.seg[1] + uy * c.lo).toFloat() - oy,
                 (c.seg[0] + ux * c.hi).toFloat() - ox, (c.seg[1] + uy * c.hi).toFloat() - oy, guide,
             )
+        }
+        val m = if (measuring) doubleArrayOf(x0, y0, x1, y1) else measured
+        if (m != null) {
+            val ax = m[0].toFloat() - ox
+            val ay = m[1].toFloat() - oy
+            val bx = m[2].toFloat() - ox
+            val by = m[3].toFloat() - oy
+            canvas.drawLine(ax, ay, bx, by, guide)
+            if (measuring && startSnapped) drawMark(canvas, if (startMark >= 0) startMark else SNAP_END, ax, ay)
+            if (measuring && endSnapped) drawMark(canvas, if (endMark >= 0) endMark else SNAP_END, bx, by)
+            drawLive(canvas, measureText, bx, by)
         }
         if (!active) return
         if (shapeTool >= 0) {
@@ -1990,13 +2269,16 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         const val TRIM_EVENT = "ToScaleDraftTrim"
         const val SHAPE_EVENT = "ToScaleDraftShape"
         const val GEAR_EVENT = "ToScaleDraftGear"
+        const val DIM_EVENT = "ToScaleDraftDim"
+        const val MEASURE_EVENT = "ToScaleDraftMeasure"
+        const val AREA_EVENT = "ToScaleDraftArea"
         private const val TAG = "ToScaleDraft"
         private const val MM_PER_IN = 25.4
 
         /**
          * The toolbar's tools ([tool]), top down: solid lines, dashed ones (overhangs), rectangles,
-         * regular polygons, circles, doors (entryways), Offset and Trim. Their names are draft.ts's
-         * DraftTool.
+         * regular polygons, circles, doors (entryways), Offset, Trim, Dim, Measure and Area. Their
+         * names are draft.ts's DraftTool.
          */
         const val LINE = 0
         const val DASHED = 1
@@ -2006,7 +2288,18 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         const val DOOR = 5
         const val OFFSET = 6
         const val TRIM = 7
-        val TOOL_NAMES = arrayOf("line", "dashed", "rect", "polygon", "circle", "door", "offset", "trim")
+        const val DIM = 8
+        const val MEASURE = 9
+        const val AREA = 10
+        val TOOL_NAMES = arrayOf("line", "dashed", "rect", "polygon", "circle", "door", "offset", "trim", "dim", "measure", "area")
+
+        /** Measure: a point this near a line is on it; lines this near parallel (degrees) get a gap. */
+        private const val ON_LINE_PX = 1.5
+        private const val PARALLEL_DEG = 1.0
+
+        /** The view on screen, for [DraftModule]: JS's Dim edits and hints reach it through this. */
+        @Volatile
+        var current: java.lang.ref.WeakReference<DraftView>? = null
 
         /** What a point snapped to ([snapAt]), for its mark: an end, a midpoint, a crossing, or a point on a line. */
         const val SNAP_END = 0

@@ -8,6 +8,9 @@ import App from './App';
 import {name as appName} from './app.json';
 import {
   DRAFT_BUTTON,
+  onDraftArea,
+  onDraftDim,
+  onDraftMeasure,
   onDraftLine,
   onDraftTrim,
   onDraftShape,
@@ -72,3 +75,9 @@ DeviceEventEmitter.addListener('ToScaleDraftShape', e => onDraftShape(e));
 DeviceEventEmitter.addListener('ToScaleDraftTool', e => setDraftTool(toolNamed(e && e.tool)));
 // Its gear: the settings card.
 DeviceEventEmitter.addListener('ToScaleDraftGear', () => openDraftCard());
+// A tap with Dim: the keypad for the label there.
+DeviceEventEmitter.addListener('ToScaleDraftDim', e => onDraftDim(e));
+// What Measure read: it shows it already; this logs it.
+DeviceEventEmitter.addListener('ToScaleDraftMeasure', e => onDraftMeasure(e));
+// A tap with Area: the area of the shape there, as a label.
+DeviceEventEmitter.addListener('ToScaleDraftArea', e => onDraftArea(e));

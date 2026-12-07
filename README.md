@@ -2,8 +2,9 @@
 
 A Supernote plugin for drawing to scale. Draft lines, rectangles, polygons, circles and doors with
 their real-world size shown live as you draw, snapping to corners, midpoints, crossings, walls,
-straight angles and whole lengths, then offset and trim them. Tap **Done** and it all goes into the
-note, with dimension labels and the page's scale.
+straight angles and whole lengths, then offset and trim them, tap a label to give it an exact
+size, measure distances and angles, and label rooms with their area. Tap **Done** and it all goes
+into the note, with dimension labels and the page's scale.
 
 Made for the Supernote Nomad.
 
@@ -45,13 +46,78 @@ Outside ToScale, nothing of it runs: the note works as it always does.
 | **Dashed** | A line written as short dashes, for overhangs and hidden edges. |
 | **Rect** | Drag from one corner to the opposite one. The size by the pen reads, for example, `11ft × 7ft 8in`. |
 | **Polygon** | Drag from the centre to a corner: equal sides. While Polygon is picked, a **sides** button in the bar steps through 3, 4, 5, 6 and 8 sides; the choice is remembered. |
-| **Circle** | Drag from the centre outwards. Its label reads, for example, `Ø3ft 8in`. |
+| **Circle** | Drag from the centre outwards. Its label reads, for example, `Ø3ft 8in`, on a leader from its edge. |
 | **Door** | Start on the end of a wall and drag to the door's width. The door opens at 45° or 135° to the wall, at half the pen's width, with a dotted swing back to where it shuts. |
 | **Offset** | Press on a line or circle, then drag: a parallel copy (or a circle round the same centre), in the same pen, dashed if the original is. For wall thicknesses and setbacks. |
 | **Trim** | Tap a line to take out its part between the lines or circles that cross it, the lines that end on it, and where a door shuts on it. While the pen is down, the part that will go shows dotted. |
+| **Dim** | Tap a label to give what it measures an exact size: see [Dim](#dim). |
+| **Measure** | Drag between two points to read the distance; tap a line or circle to read its length or diameter. It draws nothing: see [Measure](#measure). |
+| **Area** | Tap inside a closed shape to label it with its area, for example `132.5 sq ft` or `12.27 m²`: see [Area](#area). |
 
-**Undo**, below the tools, takes back the last line, shape or trim, with its label. It is grey when
+**Undo**, below the tools, takes back the last line, shape, trim, Dim or area, with its label. It is grey when
 there is nothing to take back. **Settings**, below Undo, opens the [settings](#settings).
+
+### Dim
+
+Tap a label with **Dim** and a keypad opens, on the half of the page away from the label. Type the
+size and tap **Set**: the line or shape changes, and the label reads what you typed. In ft + in,
+type the feet, tap **ft**, then the inches (`10` **ft** `6` is `10ft 6in`); a number without **ft**
+is inches (`126` is `126in`). A label in mm takes mm. **✕**, or a tap beside the keypad, leaves it
+as it was.
+
+How it changes depends on what the line is joined to: another line, at its end or anywhere along
+it, or a circle.
+
+| What you tap | What changes |
+| --- | --- |
+| A line with one end joined | Its free end moves; the joined end stays. |
+| A line with both ends free | It grows or shrinks from its middle. |
+| A line with both ends joined | It grows or shrinks from its middle, and what is joined at each end moves with that end, keeping its size and angle. Lines joined to what moved stretch to stay joined. So a wall between two walls pushes them apart, and the side of a rectangle stretches the rectangle: the opposite side stretches with it, the other two move. |
+| A side of a regular polygon | The polygon grows or shrinks about its centre. A square counts as a polygon only if you drew it with **Polygon**; one drawn with **Rect** stretches like any rectangle. |
+| A circle's label (`Ø…`) | The circle's diameter changes about its centre. |
+| A door's label | The door gets wider or narrower about its hinge, its swing with it. |
+
+A line that only moved keeps its label, moved with it; one that stretched gets its new length.
+Each Dim is one step for **Undo**. Lines and circles already in the note change at **Done**, as
+Trim's do; until then ToScale shows them where they are going.
+
+### Measure
+
+**Measure** reads sizes without drawing anything:
+
+- **Drag** from one point to another. The ends snap as a line's do (to ends, midpoints, crossings
+  and onto lines), and the reading follows the pen: the distance, and its angle if it isn't flat,
+  upright or 45°.
+  - Start on one line and end on another, away from corners, and it also reads the angle between
+    them, both ways round (for example `∠ 30° / 150°`).
+  - If the two lines are parallel, it reads the gap between them, square across (for example
+    `gap 4ft 6in`), whichever way you dragged.
+- **Tap** a line to read its length, or a circle to read its diameter.
+
+Lengths are tidied as labels are: a flat or upright distance within a pixel or so of a whole step
+reads as that step. The reading stays on the screen until the pen next goes down or you pick
+another tool.
+
+### Area
+
+Tap inside a closed shape with **Area**: a label with its area goes inside it, at its middle if
+there's room there, else wherever in the shape there's most room. A shape too small for its label
+gets it just outside, below or above it. It reads square feet to one decimal place
+(`132.5 sq ft`), or square metres to two (`12.27 m²`) when the page is in mm. Smaller areas read
+square inches below 1 sq ft (`18.5 sq in`), and whole square millimetres below 0.1 m² (`765 mm²`),
+as at 1:1.
+
+- A shape is closed by any lines that meet or cross, so a room drawn as separate walls counts, and
+  a wall that sticks into it (or a door's leaf) doesn't change its area.
+- Something drawn inside a room that doesn't touch its walls, a table say, doesn't count against
+  the room's area; tap inside the table for the table's.
+- A circle counts as a shape too.
+- A shape whose sides are all flat or upright has its sides tidied as their labels are, so a
+  30 × 25.5 mm rectangle reads 765 mm². A regular polygon's area comes from its side.
+- If **Dim** changes a shape that has an area label from this session, the label changes with it,
+  and **Undo** puts both back.
+
+Each area is one step for **Undo**, and goes into the note at **Done** like a label.
 
 ### Snapping
 
@@ -76,8 +142,9 @@ While you drag, ends, corners and centres snap:
 ### Labels
 
 Tap **Labels on** in the bar to write the size of each new line or shape beside it; the choice is
-remembered. A rectangle is labelled on its top and left sides, a polygon on one side. Labels read
-`18ft 8in` or `4900mm`, rounded to two decimal places.
+remembered. A rectangle is labelled on its top and left sides, a polygon on one side. A circle's
+label is its diameter, on a leader: a short line out from its edge at 45°, then a short flat one,
+with the label at its end. Labels read `18ft 8in` or `4900mm`, rounded to two decimal places.
 
 A label goes beside the middle of its line: to the left of an upright line, above a flat one. If
 something is already there it tries the other side, then further along the line, then a little
@@ -95,7 +162,7 @@ Nothing goes into the note until you tap **Done**, which reads **Finalizing** wh
 The labels go in first, then all the new lines and circles together; the page shows a lasso box
 for a moment while they are placed. In the note, one Undo takes back all the new lines and circles;
 after that, Undo takes back one label at a time, then the page's scale note if ToScale wrote it,
-then the lines Trim shortened.
+then the lines and circles Trim or Dim changed.
 
 Trim never deletes a line that was already on the page before you opened ToScale: at **Done** it
 shortens it to its longest piece and rewrites its label, and draws the other pieces as new lines.
@@ -155,10 +222,15 @@ create a note or add a page.
 ## Known limitations
 
 - Built and tested on the Nomad only. Lengths are calibrated to the Nomad's screen.
-- Lengths can't be typed: they are whole steps of the scale, or reach a point they snap to.
+- While you draw, lengths are whole steps of the scale, or reach a point they snap to. For any
+  other length, draw it and give it its size with **Dim**.
+- Dim can't change dashed lines or doors that are already in the note (they stay where they are,
+  even if a line they meet moves), nor labels that aren't ToScale's.
 - ToScale draws straight lines and circles only (a door's swing is dotted), and the page must not
   be zoomed while you draw.
 - Trim cuts lines, not circles or doors, nor dashed lines that were already on the page.
-- **Convert labels to** skips circle labels (`Ø…`) already in the note; those of circles not yet
+- **Convert labels to** skips circle labels (`Ø…`) and areas already in the note; those not yet
   written are converted.
+- Area finds shapes made of straight lines and circles. A wall drawn dashed doesn't close a shape,
+  and an area label already in the note doesn't change when its shape does.
 - A page's scale can't change once it has a drawing.

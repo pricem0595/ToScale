@@ -2,17 +2,22 @@
  * ToScale's flows. Since 0.12.0 ToScale is Draft mode (Matt, 2026-12-06): its one button opens Draft,
  * which draws lines and shapes live and writes them into the note at Done. Draft's settings card
  * (its toolbar's gear, and by itself on a page with no scale note) holds the page's scale, the units
- * and Convert labels. Outside Draft nothing of ToScale's runs: no pen listener, no lasso buttons.
+ * and Convert labels. Dim (0.13.0) resizes what a tapped label measures (dim.ts). Outside Draft
+ * nothing of ToScale's runs: no pen listener, no lasso buttons.
  */
 import {NativeModules} from 'react-native';
 import {PluginCommAPI, PluginFileAPI, PluginManager} from 'sn-plugin-lib';
-import {DASH_INK_PX, DraftTool, Pen, dashPen, dashSegs, doors, draftStep, dropDots, joinDashes, leafPen, notePen, segsOf, toolNamed} from './draft';
+import {CircleChange, DimEdit, DimLine, DimWorld, LineChange, editCollapses, editFits, regularPolygon, resizeCircle, resizeLine, resizePolygon, segDistance} from './dim';
+import {DASH_INK_PX, DraftTool, Pen, arcDots, dashLayout, dashPen, dashSegs, doors, draftStep, dropDots, joinDashes, leafPen, notePen, segsOf, toolNamed} from './draft';
 import {PageText, Seg, clearOf, findSeg, inkPx, spotFor} from './drawing';
-import {Point, Unit, distance, pxPerMm} from './geometry';
-import {PageLine, findLine, selectLine, setLinePoints} from './lineOps';
+import {Point, Unit, distance, fromMm, lengthToPx, pxPerMm, pxToLength, toMm} from './geometry';
+import {Entry, entryValue} from './keypad';
+import {PageLine, circlesNear, findLine, selectCircle, selectLine, setCircle, setLinePoints} from './lineOps';
 import {errorText, log} from './log';
 import {PageCircle, PageDrawing, convertLabels, insertLabel, readDrawing, rewriteLabel} from './labelOps';
-import {LabelBox, LabelKind, convertLabel, labelText, placeLabelClear} from './labels';
+import {LABEL_H, LabelBox, LabelKind, LabelSide, convertLabel, entryKind, labelText, labelWidth, leaderSpots, parseLabel, placeLabelClear, refitLabel} from './labels';
+import {AreaCircle, AreaSeg, AreaShape, areaText, insideRing, labelPoints, shapeAt, tidyArea} from './area';
+import {BAR_TOP, TOOLBAR_LEFT} from './pageLayout';
 import type {Rect} from './pageLayout';
 import {insertScaleNote, pageIsEmpty, readPageScale, rewriteScaleNote} from './pageScale';
 import {NO_PERMISSION, permissionGate} from './permissions';
@@ -70,6 +75,16 @@ type DraftSession = {
   segs: (PageSeg | null)[];
   /** The page's circles Draft's view was given (view.circles), by index: Offset copies them in their pen. */
   circles: PageCircle[];
+  /** Every page line Draft's view was given (view.segs), by index: what Dim keeps joined. */
+  lines: Seg[];
+  /** Their ink widths in px (view.segW): a page line Dim moves is drawn this wide until Done. */
+  segW: number[];
+  /** Each page circle's ToScale label ("Ø3ft"), or null: Dim finds a circle by it. */
+  circleLabels: (PageText | null)[];
+  /** Each page circle's leader, if its label is on one: its diagonal's and shoulder's indices in `lines`. */
+  circleLeaders: number[][];
+  /** The next id Dim gives a step or a line (DIM_ID_BASE up): DraftView counts its own from 1. */
+  nextId: number;
   /** The session's steps, oldest first, as DraftView has them: Draft's Undo takes back the last. */
   steps: DraftStep[];
   /** Lines, labels or the scale note that Done couldn't write. */
@@ -162,11 +177,12 @@ export function openDraftCard() {
 /** Start, Close, ✕ or a tap outside the card: back to drawing, at the scale and units it shows. */
 export function closeDraftCard() {
   const bar = store.get().draft;
-  if (!bar || !bar.card || converting) {
+  if (!bar || !bar.card || converting || dimming) {
     return;
   }
-  store.set({draft: {...bar, card: null}});
-  log('draft.card', {card: null, scaleN: draft && draft.scaleN, unit: draft && draft.unit});
+  dimTarget = null;
+  store.set({draft: {...bar, card: null, dim: null}});
+  log('draft.card', {card: null, was: bar.card, scaleN: draft && draft.scaleN, unit: draft && draft.unit});
 }
 
 /** Gives Draft's view the session's units, scale and length step. */
@@ -285,7 +301,10 @@ async function rereadTexts(s: DraftSession) {
       }
     }
   }
-  const cut = new Set(cutPages(s).map(n => s.segs[n] && (s.segs[n] as PageSeg).label));
+  const found = circleLabelsOf(d.texts, s.circles, s.lines);
+  s.circleLabels = found.labels;
+  s.circleLeaders = found.leaders;
+  const cut = new Set<PageText | null>([...cutPages(s).map(n => s.segs[n] && (s.segs[n] as PageSeg).label), ...cutCircles(s).map(n => s.circleLabels[n])]);
   const page = d.texts.filter(t => !cut.has(t)).map(t => t.rect);
   const mine = s.drawn.flatMap(L => (L.box ? [L.box.rect] : []));
   s.taken = [...page, ...mine];
@@ -297,7 +316,20 @@ async function rereadTexts(s: DraftSession) {
  */
 function convertSessionLabels(s: DraftSession, to: LabelKind): number {
   const changes: [DraftLine, string][] = [];
+  let areas = 0;
   for (const L of s.drawn) {
+    if (L.area && L.label && L.box) {
+      // An area's label: in square metres or feet, kept centred where it is.
+      const next = areaText(L.area.px2, to === 'mm', s.scaleN, pxPerMm(s.width));
+      if (next !== L.label) {
+        untake(s, L.box.rect);
+        L.label = next;
+        L.box = {...L.box, rect: refitLabel(L.box.rect, L.box.align, next)};
+        s.taken.push(L.box.rect);
+        areas++;
+      }
+      continue;
+    }
     if (L.label && L.box) {
       const circle = L.label.startsWith('Ø');
       const text = convertLabel(circle ? L.label.slice(1) : L.label, to);
@@ -308,8 +340,8 @@ function convertSessionLabels(s: DraftSession, to: LabelKind): number {
     }
   }
   changes.forEach(([L]) => untake(s, (L.box as LabelBox).rect));
-  changes.forEach(([L, text]) => labelLine(s, L, text));
-  return changes.length;
+  changes.forEach(([L, text]) => labelLine(s, L, text, (L.box as LabelBox).side));
+  return changes.length + areas;
 }
 
 // ---------- Draft mode (0.9.0) ----------
@@ -320,12 +352,15 @@ const freshBar = (tool: DraftTool): DraftState => ({
   lines: 0,
   circles: 0,
   trims: 0,
+  dims: 0,
+  areas: 0,
   failed: 0,
   labels: [],
   masks: [],
   tool,
   finalizing: false,
   card: null,
+  dim: null,
   noted: false,
   scaleLock: null,
   convert: null,
@@ -374,6 +409,13 @@ export async function openDraft() {
     const found = doors(d.lines);
     const leaves = new Set(found.map(x => x.leaf));
     const segs = lines.map(l => pageSeg(l, d, leaves, pen));
+    // Each line's ink width, to paint over where Trim cuts it and to draw again where a painted-over
+    // label sat on it: 0 for dashes joined up, which aren't one of the page's lines.
+    const segW = lines.map(l => {
+      const i = d.lines.indexOf(l);
+      return i < 0 ? 0 : Math.max(1, inkPx(d.lineEls[i].pen.width));
+    });
+    const found0 = circleLabelsOf(d.texts, d.circles, lines);
     const session: DraftSession = {
       path,
       page,
@@ -388,6 +430,11 @@ export async function openDraft() {
       drawn: [],
       segs,
       circles: d.circles,
+      lines,
+      segW,
+      circleLabels: found0.labels,
+      circleLeaders: found0.leaders,
+      nextId: DIM_ID_BASE,
       steps: [],
       failed: 0,
       version: 0,
@@ -396,12 +443,6 @@ export async function openDraft() {
     };
     draft = session;
     const ends = found.flatMap(x => [x.shut.x, x.shut.y]);
-    // Each line's ink width, to paint over where Trim cuts it and to draw again where a painted-over
-    // label sat on it: 0 for dashes joined up, which aren't one of the page's lines.
-    const segW = lines.map(l => {
-      const i = d.lines.indexOf(l);
-      return i < 0 ? 0 : Math.max(1, inkPx(d.lineEls[i].pen.width));
-    });
     const segTrim = segs.map(x => (x ? 1 : 0));
     const circles = d.circles.flatMap(c => [c.c.x, c.c.y, c.r, Math.max(1, inkPx(c.pen.width))]);
     const view = {unit: s.unit, scaleN, pxPerMm: k, step: draftStep(s.unit, scaleN, k), segs: segsOf(lines), segW, segTrim, ends, circles, inkWidth: Math.max(2, inkPx(pen.width))};
@@ -429,6 +470,7 @@ export async function openDraft() {
       joined: lines.length,
       trimmable: segs.filter(x => x).length,
       circles: d.circles.map(c => ({c: c.c, r: c.r, w: c.pen.width})),
+      circleLabels: session.circleLabels.map((t, i) => t && {text: t.text, leader: session.circleLeaders[i]}),
       pen,
       labels: s.draftLabels,
     });
@@ -466,10 +508,11 @@ function pageSeg(l: Seg, d: PageDrawing, leaves: Set<Seg>, penNow: Pen): PageSeg
 }
 
 /**
- * One step, as DraftView's: a line drawn, or a trim. The lines it added to the session and took out
- * of it, and the page line it first cut (an index into DraftSession.segs), or -1.
+ * One step, as DraftView's: a line drawn, a shape, a trim or a Dim. The lines it added to the
+ * session and took out of it, and the page's lines and circles it first took out (indices into
+ * DraftSession.segs and .circles).
  */
-type DraftStep = {id: number; added: DraftLine[]; removed: DraftLine[]; cutPage: number};
+type DraftStep = {id: number; added: DraftLine[]; removed: DraftLine[]; cutPages: number[]; cutCircles: number[]; dim?: boolean};
 
 /**
  * One drawn line, kept until Done writes it; or a circle (a and b its centre, `value` its diameter).
@@ -493,6 +536,16 @@ type DraftLine = {
   marks: Seg[];
   /** A piece Trim left of the page's line `page` (an index into DraftSession.segs), or -1. */
   page: number;
+  /** A circle Dim made of the page's circle `pageCircle` (an index into DraftSession.circles), or -1. */
+  pageCircle: number;
+  /** A door's shut point, where its swing ends: Dim swings it again from there. */
+  shut?: Point;
+  /** A circle's label's leader (labels.ts leaderSpots), written with it in the dash pen; in `marks` too. */
+  leader?: Seg[];
+  /** What's left of a page circle's leader once Dim moved it: never a line Dim resizes. */
+  isLeader?: boolean;
+  /** An Area label's (no ink, just the label): the shape's area in page px², and its middle. */
+  area?: {px2: number; centre: Point};
 };
 
 /**
@@ -531,12 +584,14 @@ export function onDraftLine(e: any) {
   // The whole line, a dashed one's gaps too, and a door's arc keep later labels off them.
   const marks: Seg[] = [{start: a, end: b, w: dashes ? DASH_INK_PX : inkPx(pen.width)}, ...(dots || []).map(d => ({...d, w: DASH_INK_PX}))];
   s.marks.push(...marks);
-  const L: DraftLine = {id: Number(e.id), a, b, value, tool, ink, label: null, box: null, marks, page: -1};
+  // DraftView's arcDots ends the swing with a dot that starts exactly where the door shuts.
+  const shut = dots && dots.length ? dots[dots.length - 1].start : undefined;
+  const L: DraftLine = {id: Number(e.id), a, b, value, tool, ink, label: null, box: null, marks, page: -1, pageCircle: -1, shut};
   if (getSettings().draftLabels && value > 0) {
     labelLine(s, L);
   }
   s.drawn.push(L);
-  s.steps.push({id: L.id, added: [L], removed: [], cutPage: -1});
+  s.steps.push({id: L.id, added: [L], removed: [], cutPages: [], cutCircles: []});
   s.version++;
   showSession(s);
   buildSticker(s);
@@ -557,21 +612,84 @@ export function onDraftLine(e: any) {
 
 /**
  * Gives a line its label, `text` or its length in the session's units: beside its middle, clear of
- * the page's ink and labels and of what Draft has added. A circle's ("Ø3ft") goes by the line across
- * its top.
+ * the page's ink and labels and of what Draft has added, on the side `prefer` if that's clear (a
+ * label placed again keeps its side, so a shape's stays outside it). A circle's ("Ø3ft") goes on a
+ * leader (placeLeader).
  */
-function labelLine(s: DraftSession, L: DraftLine, text?: string) {
+function labelLine(s: DraftSession, L: DraftLine, text?: string, prefer?: LabelSide) {
   const c = L.ink.length === 1 ? L.ink[0].circle : undefined;
   if (text === undefined) {
     const t = labelText(L.value, s.unit === 'mm' ? 'mm' : 'ftin');
     text = c ? `Ø${t}` : t;
   }
   L.label = text;
-  const along: Seg = c ? {start: {x: c.c.x - c.r, y: c.c.y - c.r}, end: {x: c.c.x + c.r, y: c.c.y - c.r}} : {start: L.a, end: L.b};
-  const spot = spotFor(along, L.label, clearOf(s.marks, s.taken.map(r => grow(r, LABEL_GAP_PX))), s.marks);
+  if (c) {
+    placeLeader(s, L, c.c, c.r, text);
+    return;
+  }
+  const spot = spotFor({start: L.a, end: L.b}, L.label, clearOf(s.marks, s.taken.map(r => grow(r, LABEL_GAP_PX))), s.marks, prefer);
   s.taken.push(spot.box.rect);
   L.box = spot.box;
 }
+
+/** Leader points this far apart are checked for room, past this far from the circle. */
+const LEADER_CHECK_PX = 6;
+
+/**
+ * A circle's label on a leader (labels.ts leaderSpots, Matt 2026-12-06): the first spot whose box,
+ * and whose leader past its tip, are clear of other ink and labels and on the drawing area; else
+ * the first on the area. The leader replaces any it had, and joins its marks, so later labels keep
+ * off it too.
+ */
+function placeLeader(s: DraftSession, L: DraftLine, c: Point, r: number, text: string) {
+  dropLeader(s, L);
+  const own = new Set(L.marks);
+  const isClear = clearOf(
+    s.marks.filter(m => !own.has(m)),
+    s.taken.map(q => grow(q, LABEL_GAP_PX)),
+  );
+  const pathClear = (path: Point[]) => {
+    for (let i = 0; i + 1 < path.length; i++) {
+      const len = distance(path[i], path[i + 1]);
+      for (let at = i === 0 ? LEADER_CHECK_PX : 0; at <= len; at += LEADER_CHECK_PX) {
+        const f = len ? at / len : 0;
+        const x = path[i].x + (path[i + 1].x - path[i].x) * f;
+        const y = path[i].y + (path[i + 1].y - path[i].y) * f;
+        const box = {left: x - 2, top: y - 2, right: x + 2, bottom: y + 2};
+        if (!onArea(box) || !isClear(box)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+  const spots = leaderSpots(c, r, text);
+  const spot = spots.find(q => onArea(q.box.rect) && isClear(q.box.rect) && pathClear(q.path)) || spots.find(q => onArea(q.box.rect)) || spots[0];
+  L.box = spot.box;
+  L.leader = [
+    {start: spot.path[0], end: spot.path[1], w: DASH_INK_PX},
+    {start: spot.path[1], end: spot.path[2], w: DASH_INK_PX},
+  ];
+  L.marks.push(...L.leader);
+  s.marks.push(...L.leader);
+  s.taken.push(spot.box.rect);
+}
+
+/** Takes a circle's leader off it, and out of the marks. */
+function dropLeader(s: DraftSession, L: DraftLine) {
+  if (L.leader) {
+    const old = new Set<Seg>(L.leader);
+    L.marks = L.marks.filter(m => !old.has(m));
+    s.marks = s.marks.filter(m => !old.has(m));
+    L.leader = undefined;
+  }
+}
+
+/** A circle's leader as ink, in the dash pen. */
+const leaderInk = (s: DraftSession, L: DraftLine): Ink[] => (L.leader || []).map(q => ({seg: {start: q.start, end: q.end}, pen: dashPen(s.pen)}));
+
+/** A line's ink, with its label's leader if it has one (a circle's). */
+const inkOf = (s: DraftSession, L: DraftLine): Ink[] => (L.leader ? [...L.ink, ...leaderInk(s, L)] : L.ink);
 
 function untake(s: DraftSession, r: Rect) {
   const i = s.taken.indexOf(r);
@@ -644,14 +762,14 @@ export function onDraftTrim(e: any) {
     // A page line's own marks (read when Draft opened) keep labels off it still.
     const marks: Seg[] = page >= 0 ? [] : [{start: a, end: b, w: dashes ? DASH_INK_PX : inkPx(pen.width)}];
     s.marks.push(...marks);
-    const L: DraftLine = {id: Number(q.id), a, b, value, tool: dashed ? 'dashed' : 'line', ink, label: null, box: null, marks, page};
+    const L: DraftLine = {id: Number(q.id), a, b, value, tool: dashed ? 'dashed' : 'line', ink, label: null, box: null, marks, page, pageCircle: -1};
     if (labelled && value > 0) {
       labelLine(s, L);
     }
     return L;
   });
   s.drawn.push(...added);
-  s.steps.push({id, added, removed: old ? [old] : [], cutPage: target < 0 ? page : -1});
+  s.steps.push({id, added, removed: old ? [old] : [], cutPages: target < 0 ? [page] : [], cutCircles: []});
   s.version++;
   showSession(s);
   buildSticker(s);
@@ -699,7 +817,7 @@ export function onDraftShape(e: any) {
     const ink: Ink[] = dashes ? dashes.map(seg => ({seg, pen: dotPen})) : [{seg: {start: a, end: b}, pen}];
     const marks: Seg[] = [{start: a, end: b, w: dashes ? DASH_INK_PX : inkPx(pen.width)}];
     s.marks.push(...marks);
-    const L: DraftLine = {id: Number(q.id), a, b, value, tool: dashes ? 'dashed' : kind, ink, label: null, box: null, marks, page: -1};
+    const L: DraftLine = {id: Number(q.id), a, b, value, tool: dashes ? 'dashed' : kind, ink, label: null, box: null, marks, page: -1, pageCircle: -1};
     added.push(L);
   }
   for (const q of Array.isArray(e.circles) ? e.circles : []) {
@@ -707,7 +825,7 @@ export function onDraftShape(e: any) {
     const r = Number(q.r);
     const marks = circleMarks(c, r, inkPx(pen.width));
     s.marks.push(...marks);
-    added.push({id: Number(q.id), a: c, b: c, value: Number(q.value), tool: kind, ink: [{seg: {start: c, end: c}, pen, circle: {c, r}}], label: null, box: null, marks, page: -1});
+    added.push({id: Number(q.id), a: c, b: c, value: Number(q.value), tool: kind, ink: [{seg: {start: c, end: c}, pen, circle: {c, r}}], label: null, box: null, marks, page: -1, pageCircle: -1});
   }
   if (!added.length) {
     log('draft.shape.empty', {id, kind});
@@ -733,7 +851,7 @@ export function onDraftShape(e: any) {
     }
   });
   s.drawn.push(...added);
-  s.steps.push({id, added, removed: [], cutPage: -1});
+  s.steps.push({id, added, removed: [], cutPages: [], cutCircles: []});
   s.version++;
   showSession(s);
   buildSticker(s);
@@ -755,8 +873,9 @@ export function cycleDraftSides() {
 
 /**
  * Draft's Undo (index.js listens for DraftView's "ToScaleDraftUndo"): the view has taken its last
- * step back already, a line drawn (and its label) or a trim. None of it is in the note, so here too
- * it is only taken back: what it added is forgotten, and what it took out comes back.
+ * step back already, a line drawn (and its label), a shape, a trim or a Dim. None of it is in the
+ * note, so here too it is only taken back: what it added is forgotten, and what it took out comes
+ * back, the labels of page lines and circles it took out too.
  */
 export function onDraftUndo(e: any) {
   const s = draft;
@@ -768,18 +887,34 @@ export function onDraftUndo(e: any) {
   s.steps.pop();
   step.added.forEach(L => forget(s, L));
   step.removed.forEach(L => restore(s, L));
-  const ps = step.cutPage >= 0 ? s.segs[step.cutPage] : null;
-  if (ps && ps.label) {
-    s.taken.push(ps.label.rect);
-  }
+  retake(s, step.cutPages, step.cutCircles);
   s.version++;
   showSession(s);
   buildSticker(s);
-  log('draft.undo', {id: step.id, added: step.added.map(L => L.id), restored: step.removed.map(L => L.id), cutPage: step.cutPage, left: s.drawn.length});
+  log('draft.undo', {id: step.id, dim: step.dim, added: step.added.map(L => L.id), restored: step.removed.map(L => L.id), cutPages: step.cutPages, cutCircles: step.cutCircles, left: s.drawn.length});
 }
 
-/** The page lines Trim has cut (indices into DraftSession.segs). */
-const cutPages = (s: DraftSession): number[] => [...new Set(s.steps.map(x => x.cutPage).filter(n => n >= 0))];
+/** The page lines Trim cut or Dim changed (indices into DraftSession.segs). */
+const cutPages = (s: DraftSession): number[] => [...new Set(s.steps.flatMap(x => x.cutPages))];
+
+/** The page circles Dim changed (indices into DraftSession.circles). */
+const cutCircles = (s: DraftSession): number[] => [...new Set(s.steps.flatMap(x => x.cutCircles))];
+
+/** The spots of the labels of page lines and circles a step took out, taken again (its undo, or a Dim refused). */
+function retake(s: DraftSession, pages: number[], circles: number[]) {
+  for (const n of pages) {
+    const ps = s.segs[n];
+    if (ps && ps.label) {
+      s.taken.push(ps.label.rect);
+    }
+  }
+  for (const n of circles) {
+    const t = s.circleLabels[n];
+    if (t) {
+      s.taken.push(t.rect);
+    }
+  }
+}
 
 /**
  * For each page line Trim cut, the piece the line itself becomes at Done: its longest. Done moves
@@ -799,33 +934,779 @@ function keepers(s: DraftSession): Map<number, DraftLine> {
   return out;
 }
 
+// ---------- Dim (0.13.0) ----------
+
+/**
+ * Draft's view, for what JS works out itself (DraftModule.kt): Dim's edits, each one of the view's
+ * Undo steps, and hints by the pen.
+ */
+const DraftNative: {edit(e: any): Promise<boolean>; hint(text: string, x: number, y: number): void} | undefined = NativeModules.ToScaleDraft;
+
+/** Dim's ids, for its steps and lines: DraftView counts its own from 1, so they never meet. */
+const DIM_ID_BASE = 1000000;
+/** A tap this near a label's box is on it. */
+const DIM_HIT_PX = 12;
+/** Dim won't make a line shorter than this. */
+const DIM_MIN_PX = 4;
+/** A circle's label sits by the line across its top (labelLine): its middle within this of it. */
+const CIRCLE_LABEL_REACH_PX = 80;
+
+/**
+ * Each page circle's ToScale label, a "Ø" text box whose length parses, and its leader. On a leader
+ * (0.13.0, labels.ts leaderSpots): a line from the circle's edge pointing straight out from its
+ * centre, a flat shoulder from its other end, and the label by the shoulder's end; the leader is
+ * the two lines' indices in `lines`. Else, as 0.12.0 placed them, the label whose middle is nearest
+ * the line across the circle's top, within CIRCLE_LABEL_REACH_PX, with no leader. A label goes to
+ * one circle only.
+ */
+function circleLabelsOf(texts: PageText[], circles: PageCircle[], lines: Seg[]): {labels: (PageText | null)[]; leaders: number[][]} {
+  const used = new Set<PageText>();
+  const isLabel = (t: PageText) => !used.has(t) && t.text.startsWith('Ø') && !!parseLabel(t.text.slice(1));
+  const onLeader = (c: PageCircle): {t: PageText; lead: number[]} | null => {
+    for (let i = 0; i < lines.length; i++) {
+      for (const [tip, elbow] of [
+        [lines[i].start, lines[i].end],
+        [lines[i].end, lines[i].start],
+      ]) {
+        const dt = distance(tip, c.c);
+        const len = distance(tip, elbow);
+        if (Math.abs(dt - c.r) > 3 || len < 8 || distance(elbow, c.c) < dt + len - 3) {
+          continue; // not from the edge, straight out
+        }
+        for (let j = 0; j < lines.length; j++) {
+          for (const [near, far] of [
+            [lines[j].start, lines[j].end],
+            [lines[j].end, lines[j].start],
+          ]) {
+            const run = Math.abs(far.x - near.x);
+            if (j === i || distance(near, elbow) > 3 || Math.abs(far.y - near.y) > 2 || run < 8 || run > 60) {
+              continue;
+            }
+            const right = far.x > near.x;
+            const t = texts.find(q => {
+              const gap = right ? q.rect.left - far.x : far.x - q.rect.right;
+              return isLabel(q) && Math.abs((q.rect.top + q.rect.bottom) / 2 - far.y) <= 8 && gap >= -4 && gap <= 30;
+            });
+            if (t) {
+              return {t, lead: [i, j]};
+            }
+          }
+        }
+      }
+    }
+    return null;
+  };
+  const labels: (PageText | null)[] = [];
+  const leaders: number[][] = [];
+  for (const c of circles) {
+    let found = onLeader(c);
+    if (!found) {
+      let bestD = CIRCLE_LABEL_REACH_PX;
+      for (const t of texts) {
+        if (!isLabel(t)) {
+          continue;
+        }
+        const mid = {x: (t.rect.left + t.rect.right) / 2, y: (t.rect.top + t.rect.bottom) / 2};
+        const d = segDistance(mid, {x: c.c.x - c.r, y: c.c.y - c.r}, {x: c.c.x + c.r, y: c.c.y - c.r});
+        if (d < bestD) {
+          bestD = d;
+          found = {t, lead: []};
+        }
+      }
+    }
+    if (found) {
+      used.add(found.t);
+    }
+    labels.push(found ? found.t : null);
+    leaders.push(found ? found.lead : []);
+  }
+  return {labels, leaders};
+}
+
+/**
+ * The label Dim's keypad is open for: what it measures (a dim.ts key: `k` and a session line's id,
+ * `p` and a page line's index, `c` and a page circle's), its text, kind and length in mm, whether
+ * it's a circle's, and how far down the page it is.
+ */
+type DimTarget = {key: string; text: string; kind: LabelKind; circle: boolean; mm: number; y: number};
+let dimTarget: DimTarget | null = null;
+/** A Dim is going into the view: the keypad's card stays up until it has. */
+let dimming = false;
+
+/**
+ * The label nearest a tap at `p`, within DIM_HIT_PX of its box: of a line or circle of the session,
+ * or of a page line or circle Dim can change (not one Trim or Dim already took out: its pieces'
+ * labels stand for it). Null if none, or if its text isn't a length.
+ */
+function labelAt(s: DraftSession, p: Point): DimTarget | null {
+  let best: DimTarget | null = null;
+  let bestD = Infinity;
+  const consider = (key: string, text: string, rect: Rect) => {
+    const r = grow(rect, DIM_HIT_PX);
+    if (p.x < r.left || p.x > r.right || p.y < r.top || p.y > r.bottom) {
+      return;
+    }
+    const circle = text.startsWith('Ø');
+    const parsed = parseLabel(circle ? text.slice(1) : text);
+    const mid = {x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2};
+    const d = distance(mid, p);
+    if (parsed && d < bestD) {
+      bestD = d;
+      best = {key, text, kind: parsed.kind, circle, mm: parsed.mm, y: mid.y};
+    }
+  };
+  for (const L of s.drawn) {
+    if (L.label && L.box) {
+      consider(`k${L.id}`, L.label, L.box.rect);
+    }
+  }
+  const cut = new Set(cutPages(s));
+  s.segs.forEach((ps, n) => {
+    if (ps && ps.label && !cut.has(n)) {
+      consider(`p${n}`, ps.label.text, ps.label.rect);
+    }
+  });
+  const cutC = new Set(cutCircles(s));
+  s.circleLabels.forEach((t, n) => {
+    if (t && !cutC.has(n)) {
+      consider(`c${n}`, t.text, t.rect);
+    }
+  });
+  return best;
+}
+
+/**
+ * Everything Dim may move or must keep joined to, by dim.ts key: the session's lines and circles
+ * (Polygon's sides, doors), the page's lines and circles not taken out. Page lines Trim leaves
+ * alone (a dashed line's dashes, a door's leaf) are fixed: they hold what they join, but don't move.
+ * Circles' leaders aren't in it: they go with their labels (leaderMoves).
+ */
+function dimWorld(s: DraftSession): DimWorld {
+  const w: DimWorld = {lines: [], circles: []};
+  // A circle's leader moves with its label, never as a line of the drawing.
+  const leaders = new Set(s.circleLeaders.flat());
+  for (const L of s.drawn) {
+    const c = L.ink.length === 1 ? L.ink[0].circle : undefined;
+    if (L.isLeader || L.area) {
+      continue;
+    }
+    if (c) {
+      w.circles.push({key: `k${L.id}`, c: c.c, r: c.r});
+    } else {
+      w.lines.push({key: `k${L.id}`, a: L.a, b: L.b, polygon: L.tool === 'polygon', door: L.tool === 'door'});
+    }
+  }
+  const cut = new Set(cutPages(s));
+  s.lines.forEach((l, n) => {
+    if (!cut.has(n)) {
+      if (!leaders.has(n)) {
+        const line: DimLine = s.segs[n] ? {key: `p${n}`, a: l.start, b: l.end} : {key: `f${n}`, a: l.start, b: l.end, fixed: true};
+        w.lines.push(line);
+      }
+    }
+  });
+  const cutC = new Set(cutCircles(s));
+  s.circles.forEach((c, n) => {
+    if (!cutC.has(n)) {
+      w.circles.push({key: `c${n}`, c: c.c, r: c.r});
+    }
+  });
+  return w;
+}
+
+/** What Dim's keypad is for: a circle's diameter, a door's width, a regular polygon's side, or a line's length. */
+function dimWhat(s: DraftSession, t: DimTarget): 'line' | 'door' | 'polygon' | 'circle' {
+  if (t.circle) {
+    return 'circle';
+  }
+  const L = t.key[0] === 'k' ? s.drawn.find(x => x.id === Number(t.key.slice(1))) : undefined;
+  if (L && L.tool === 'door') {
+    return 'door';
+  }
+  return regularPolygon(dimWorld(s), t.key) ? 'polygon' : 'line';
+}
+
+/**
+ * A tap with Dim (index.js listens for DraftView's "ToScaleDraftDim"): the keypad for the label
+ * there, over the locked view, on the half of the page away from it; else a hint by the pen.
+ */
+export function onDraftDim(e: any) {
+  const s = draft;
+  const bar = store.get().draft;
+  if (!s || !e || !bar || !bar.view || bar.card || bar.finalizing || dimming) {
+    return;
+  }
+  const p = {x: Number(e.x), y: Number(e.y)};
+  const t = labelAt(s, p);
+  if (!t) {
+    if (DraftNative) {
+      DraftNative.hint('Tap a label to change its length', p.x, p.y);
+    }
+    log('draft.dim.miss', {p});
+    return;
+  }
+  dimTarget = t;
+  const what = dimWhat(s, t);
+  store.set({draft: {...bar, card: 'dim', dim: {current: t.text, unit: t.kind === 'mm' ? 'mm' : 'ftin', what, top: t.y > BAR_TOP / 2}}});
+  log('draft.dim.open', {p, key: t.key, text: t.text, what});
+}
+
+/**
+ * The keypad's Set: what the label measures takes the length typed (dim.ts says how, and what
+ * follows), and the label reads it, in the kind typed: "126in", or "10ft 6in" with ft tapped, or
+ * mm. Returns why it can't, or null once the view has it and the card is closed.
+ */
+export async function setDimLength(entry: Entry): Promise<string | null> {
+  const s = draft;
+  const t = dimTarget;
+  const bar = store.get().draft;
+  if (!s || !t || !bar || !bar.dim) {
+    return 'Draft is closed';
+  }
+  if (dimming) {
+    return null;
+  }
+  const unit = bar.dim.unit;
+  const v = entryValue(entry, unit);
+  if (!v.ok) {
+    return v.reason === 'empty' ? 'Type a length' : v.reason === 'zero' ? 'It must be longer than 0' : 'Not a length';
+  }
+  const px = lengthToPx(v.value, unit, s.scaleN, pxPerMm(s.width));
+  const text = (t.circle ? 'Ø' : '') + labelText(v.value, entryKind(entry, unit));
+  const world = dimWorld(s);
+  let edit: DimEdit | null;
+  if (t.circle) {
+    edit = resizeCircle(world, t.key, px);
+  } else {
+    const poly = regularPolygon(world, t.key);
+    edit = poly ? resizePolygon(world, poly, px) : resizeLine(world, t.key, px);
+  }
+  if (!edit) {
+    log('draft.dim.none', {key: t.key, px});
+    return "That can't be resized";
+  }
+  const leads = leaderMoves(s, edit);
+  if (editCollapses(edit, DIM_MIN_PX)) {
+    return 'Too short to draw at this scale';
+  }
+  if (!editFits(edit, TOOLBAR_LEFT, BAR_TOP)) {
+    return "That won't fit on the page";
+  }
+  dimming = true;
+  let done = false;
+  try {
+    done = await applyDim(s, edit, t, text, toMm(v.value, unit), leads);
+  } catch (err) {
+    log('draft.dim.throw', errorText(err));
+  } finally {
+    dimming = false;
+  }
+  if (!done) {
+    return "Couldn't change the drawing";
+  }
+  closeDraftCard();
+  return null;
+}
+
+// ---------- Measure and Area (0.13.0) ----------
+
+/** What Measure read (index.js listens for "ToScaleDraftMeasure"): the view shows it; this logs it. */
+export function onDraftMeasure(e: any) {
+  log('draft.measure', {how: e && e.how, text: e && e.text, from: e && {x: e.x0, y: e.y0}, to: e && {x: e.x1, y: e.y1}});
+}
+
+/**
+ * The lines and circles Area finds shapes in: the session's (not leaders or area labels) and the
+ * page's that nothing took out (not circles' leaders).
+ */
+function areaWorld(s: DraftSession): {segs: AreaSeg[]; circles: AreaCircle[]} {
+  const cut = new Set(cutPages(s));
+  const cutC = new Set(cutCircles(s));
+  const leaders = new Set(s.circleLeaders.flat());
+  const segs: AreaSeg[] = [];
+  const circles: AreaCircle[] = [];
+  for (const L of s.drawn) {
+    const c = L.ink.length === 1 ? L.ink[0].circle : undefined;
+    if (L.isLeader || L.area) {
+      continue;
+    }
+    if (c) {
+      circles.push({c: c.c, r: c.r});
+    } else {
+      segs.push({a: L.a, b: L.b});
+    }
+  }
+  s.lines.forEach((l, n) => {
+    if (!cut.has(n) && !leaders.has(n)) {
+      segs.push({a: l.start, b: l.end});
+    }
+  });
+  s.circles.forEach((c, n) => {
+    if (!cutC.has(n)) {
+      circles.push({c: c.c, r: c.r});
+    }
+  });
+  return {segs, circles};
+}
+
+/** A shape's area in page px²: one of flat and upright sides has them tidied to whole steps first, as their labels are. */
+function areaPx2(s: DraftSession, shape: AreaShape): number {
+  const k = pxPerMm(s.width);
+  return shape.circle ? shape.px2 : tidyArea(shape.corners, lengthToPx(draftStep(s.unit, s.scaleN, k), s.unit, s.scaleN, k));
+}
+
+/** A label box for `text` centred on `q`. */
+function centredBox(q: Point, text: string): Rect {
+  const w = labelWidth(text);
+  const left = Math.round(q.x - w / 2);
+  const top = Math.round(q.y - LABEL_H / 2);
+  return {left, top, right: left + w, bottom: top + LABEL_H};
+}
+
+/**
+ * Where a shape's area label goes, centred: inside it at its middle if that's clear, else the
+ * roomiest clear spot (labels.ts labelPoints); if none is, just outside it, below, above, right or
+ * left, where that's clear; else at its middle, unclear. Null if no spot is on the drawing area.
+ */
+function placeArea(s: DraftSession, shape: AreaShape, text: string): {at: Point; clear: boolean} | null {
+  const w = labelWidth(text);
+  const corners = (r: Rect) => [
+    {x: r.left, y: r.top},
+    {x: r.right, y: r.top},
+    {x: r.right, y: r.bottom},
+    {x: r.left, y: r.bottom},
+  ];
+  const within = (r: Rect) => corners(r).every(q => (shape.circle ? distance(q, shape.circle.c) < shape.circle.r : insideRing(q, shape.corners)));
+  const isClear = clearOf(s.marks, s.taken.map(r => grow(r, LABEL_GAP_PX)));
+  const spots = labelPoints(shape);
+  const xs = shape.circle ? [shape.circle.c.x - shape.circle.r, shape.circle.c.x + shape.circle.r] : shape.corners.map(q => q.x);
+  const ys = shape.circle ? [shape.circle.c.y - shape.circle.r, shape.circle.c.y + shape.circle.r] : shape.corners.map(q => q.y);
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const [cx, cy] = [Math.round((x0 + x1) / 2), Math.round((y0 + y1) / 2)];
+  const gap = LABEL_GAP_PX + LABEL_H / 2;
+  const outside = [
+    {x: cx, y: Math.round(y1 + gap)},
+    {x: cx, y: Math.round(y0 - gap)},
+    {x: Math.round(x1 + LABEL_GAP_PX + w / 2), y: cy},
+    {x: Math.round(x0 - LABEL_GAP_PX - w / 2), y: cy},
+  ];
+  const fits = (q: Point) => onArea(centredBox(q, text));
+  const inside = spots.find(q => fits(q) && within(centredBox(q, text)) && isClear(centredBox(q, text)));
+  const out = inside ? undefined : outside.find(q => fits(q) && isClear(centredBox(q, text)));
+  const at = inside || out || spots.find(fits);
+  return at ? {at, clear: !!(inside || out)} : null;
+}
+
+/**
+ * After a Dim, the session's area labels whose shape it changed: each finds its shape again, from
+ * its label's spot, else the shape's old middle, and if the area's text changed it's replaced by
+ * one with the new text, placed again (placeArea). Returns the old and new, for the Dim's Undo step
+ * (the view holds no area labels, so they aren't sent to it). One whose shape is gone is left.
+ */
+function refreshAreas(s: DraftSession): {added: DraftLine[]; removed: DraftLine[]} {
+  const added: DraftLine[] = [];
+  const removed: DraftLine[] = [];
+  const old = s.drawn.filter(L => L.area && L.label && L.box);
+  if (!old.length) {
+    return {added, removed};
+  }
+  const world = areaWorld(s);
+  const k = pxPerMm(s.width);
+  for (const L of old) {
+    const was = L.area as {px2: number; centre: Point};
+    const shape = shapeAt(world.segs, world.circles, L.a) || shapeAt(world.segs, world.circles, was.centre);
+    if (!shape) {
+      continue;
+    }
+    const px2 = areaPx2(s, shape);
+    const text = areaText(px2, s.unit === 'mm', s.scaleN, k);
+    if (text === L.label) {
+      continue;
+    }
+    const box = L.box as LabelBox;
+    forget(s, L);
+    // Placed again for its shape now (the old spot may be on its new sides), else kept where it was.
+    const placed = placeArea(s, shape, text);
+    const at = placed ? placed.at : L.a;
+    const rect = placed ? centredBox(placed.at, text) : refitLabel(box.rect, box.align, text);
+    const N: DraftLine = {...L, id: s.nextId++, a: at, b: at, label: text, box: {...box, rect}, marks: [], area: {px2, centre: shape.centre}};
+    s.drawn.push(N);
+    s.taken.push((N.box as LabelBox).rect);
+    removed.push(L);
+    added.push(N);
+  }
+  return {added, removed};
+}
+
+/**
+ * An Area tap (index.js listens for "ToScaleDraftArea"): the closed shape round it (area.ts) gets
+ * its area as a label, "132.5 sq ft" or "12.27 m²", where placeArea puts it. It goes into the note at Done like a line's label, and is an Undo step
+ * of its own (the view's, with nothing drawn). A shape that has one from this session is left.
+ */
+export async function onDraftArea(e: any) {
+  const s = draft;
+  const bar = store.get().draft;
+  if (!s || !e || !bar || !bar.view || bar.card || bar.finalizing || dimming) {
+    return;
+  }
+  const p = {x: Number(e.x), y: Number(e.y)};
+  const hint = (text: string) => DraftNative && DraftNative.hint(text, p.x, p.y);
+  const world = areaWorld(s);
+  const shape = shapeAt(world.segs, world.circles, p);
+  if (!shape) {
+    hint('Tap inside a closed shape');
+    log('draft.area.miss', {p, lines: world.segs.length, circles: world.circles.length});
+    return;
+  }
+  const k = pxPerMm(s.width);
+  const px2 = areaPx2(s, shape);
+  const near = (a: Point, b: Point) => distance(a, b) <= 2;
+  if (s.drawn.some(L => L.area && near(L.area.centre, shape.centre) && Math.abs(L.area.px2 - px2) <= px2 * 0.005)) {
+    hint('That already has its area');
+    log('draft.area.again', {p});
+    return;
+  }
+  const text = areaText(px2, s.unit === 'mm', s.scaleN, k);
+  const placed = placeArea(s, shape, text);
+  if (!placed || !DraftNative) {
+    hint('No room for its area on the page');
+    log('draft.area.noRoom', {p, text});
+    return;
+  }
+  const id = s.nextId++;
+  let done = false;
+  try {
+    done = !!(await DraftNative.edit({id, remove: [], add: [], cutPages: [], cutCircles: []}));
+  } catch (err) {
+    log('draft.area.failed', {error: String(err)});
+  }
+  if (!done || draft !== s) {
+    hint("Couldn't add its area");
+    return;
+  }
+  const {at, clear} = placed;
+  const box: LabelBox = {rect: centredBox(at, text), align: 1, side: 'above'};
+  const L: DraftLine = {id, a: at, b: at, value: 0, tool: 'area', ink: [], label: text, box, marks: [], page: -1, pageCircle: -1, area: {px2, centre: shape.centre}};
+  s.drawn.push(L);
+  s.taken.push(box.rect);
+  s.steps.push({id, added: [L], removed: [], cutPages: [], cutCircles: []});
+  showSession(s);
+  log('draft.area', {id, p, text, px2: Math.round(px2), cornersPx2: Math.round(shape.px2), circle: !!shape.circle, corners: shape.corners.length, at, clear});
+}
+
+/**
+ * The leaders already in the note of page circles an edit moves or resizes: each leader's lines
+ * join the edit, moved so its tip stays where it was on the circle's edge (out along the same line
+ * from the centre), and the circle's label is to move as much. Returns those shifts, by the
+ * circle's dim.ts key, and the keys of the leader lines.
+ */
+function leaderMoves(s: DraftSession, edit: DimEdit): {shift: Map<string, Point>; keys: Set<string>} {
+  const shift = new Map<string, Point>();
+  const keys = new Set<string>();
+  const cut = new Set(cutPages(s));
+  for (const cc of edit.circles) {
+    const w = dimWas(s, cc.key);
+    const lead = w && w.circle >= 0 ? s.circleLeaders[w.circle] : undefined;
+    if (!w || !lead || !lead.length || !w.r) {
+      continue;
+    }
+    // Each leader line now: the page's, or what Dim left of it (a session line on that page line).
+    const now = lead.map(n => {
+      const L = cut.has(n) ? s.drawn.find(x => x.isLeader && x.page === n) : undefined;
+      return L ? {key: `k${L.id}`, a: L.a, b: L.b} : cut.has(n) ? null : {key: `p${n}`, a: s.lines[n].start, b: s.lines[n].end};
+    });
+    if (now.some(x => !x)) {
+      continue;
+    }
+    const lines = now as {key: string; a: Point; b: Point}[];
+    const diag = lines[0];
+    const tip = Math.abs(distance(diag.a, w.a) - w.r) <= Math.abs(distance(diag.b, w.a) - w.r) ? diag.a : diag.b;
+    const u = {x: (tip.x - w.a.x) / w.r, y: (tip.y - w.a.y) / w.r};
+    const d = {x: Math.round(cc.c.x + u.x * cc.r - tip.x), y: Math.round(cc.c.y + u.y * cc.r - tip.y)};
+    shift.set(cc.key, d);
+    for (const x of lines) {
+      if (!edit.lines.some(c => c.key === x.key)) {
+        edit.lines.push({key: x.key, a: {x: x.a.x + d.x, y: x.a.y + d.y}, b: {x: x.b.x + d.x, y: x.b.y + d.y}, how: 'moved'});
+        keys.add(x.key);
+      }
+    }
+  }
+  return {shift, keys};
+}
+
+/** A page text box as a label box. */
+const pageBox = (t: PageText): LabelBox => ({rect: t.rect, align: t.align, side: (t.align === 2 ? 'left' : t.align === 0 ? 'right' : 'above') as LabelSide});
+
+const shiftRect = (r: Rect, d: Point): Rect => ({left: r.left + d.x, top: r.top + d.y, right: r.right + d.x, bottom: r.bottom + d.y});
+const shiftSeg = (q: Seg, d: Point): Seg => ({start: {x: q.start.x + d.x, y: q.start.y + d.y}, end: {x: q.end.x + d.x, y: q.end.y + d.y}});
+const onArea = (r: Rect) => r.left >= 0 && r.top >= 0 && r.right < TOOLBAR_LEFT && r.bottom < BAR_TOP;
+
+/**
+ * What one of a Dim's changes replaces: a line or circle of the session (`old`), or the page's line
+ * `page` or circle `circle`; where it was, its pen, look and label, and the ink width the view
+ * draws a page line or circle in once it's moved.
+ */
+type DimWas = {old?: DraftLine; page: number; circle: number; a: Point; b: Point; r?: number; pen: Pen; tool: DraftTool; label: string | null; box: LabelBox | null; shut?: Point; w: number};
+
+function dimWas(s: DraftSession, key: string): DimWas | null {
+  const n = Number(key.slice(1));
+  if (key[0] === 'k') {
+    const old = s.drawn.find(L => L.id === n);
+    return old
+      ? {
+          old,
+          page: old.page,
+          circle: old.pageCircle,
+          a: old.a,
+          b: old.b,
+          r: old.ink.length === 1 && old.ink[0].circle ? old.ink[0].circle.r : undefined,
+          pen: old.ink.length ? old.ink[0].pen : s.pen,
+          tool: old.tool,
+          label: old.label,
+          box: old.box,
+          shut: old.shut,
+          w: old.page >= 0 ? s.segW[old.page] || 0 : 0,
+        }
+      : null;
+  }
+  if (key[0] === 'p') {
+    const ps = s.segs[n];
+    return ps ? {page: n, circle: -1, a: ps.seg.start, b: ps.seg.end, pen: ps.pen, tool: 'line', label: ps.label ? ps.label.text : null, box: ps.label ? pageBox(ps.label) : null, w: s.segW[n] || 0} : null;
+  }
+  if (key[0] === 'c') {
+    const pc = s.circles[n];
+    const t = s.circleLabels[n];
+    const pen: Pen = pc && pc.pen.width > 0 ? {type: pc.pen.type, width: pc.pen.width, color: pc.pen.color} : s.pen;
+    return pc ? {page: -1, circle: n, a: pc.c, b: pc.c, r: pc.r, pen, tool: 'circle', label: t ? t.text : null, box: t ? pageBox(t) : null, w: Math.max(1, inkPx(pen.width))} : null;
+  }
+  return null;
+}
+
+/**
+ * Puts a Dim into the session and Draft's view, as one Undo step: what it changes comes out (a page
+ * line or circle is painted over until Done changes it in the note), and each comes back where it
+ * now goes, in its own pen and look (a dashed line dashed afresh, a door with its swing). Labels:
+ * a line that only moved keeps its label, moved with it; the label tapped (and a polygon's) reads
+ * `text`; a line that stretched reads its new length, in its label's kind, worked from the typed
+ * length when it stretched alongside the line tapped, so a rectangle's sides read alike. False,
+ * with nothing changed, if the view refused it.
+ */
+async function applyDim(s: DraftSession, edit: DimEdit, t: DimTarget, text: string, typedMm: number, leads: {shift: Map<string, Point>; keys: Set<string>}): Promise<boolean> {
+  const items: (LineChange | CircleChange)[] = [...edit.lines, ...edit.circles];
+  const was = items.map(c => dimWas(s, c.key));
+  if (was.some(w => !w)) {
+    log('draft.dim.unknown', {keys: items.map(c => c.key)});
+    return false;
+  }
+  const olds = was as DimWas[];
+  const id = s.nextId++;
+  const k = pxPerMm(s.width);
+  const removed: DraftLine[] = [];
+  const cutP: number[] = [];
+  const cutC: number[] = [];
+  for (const w of olds) {
+    if (w.old) {
+      forget(s, w.old);
+      removed.push(w.old);
+    } else if (w.page >= 0) {
+      cutP.push(w.page);
+      const ps = s.segs[w.page];
+      if (ps && ps.label) {
+        untake(s, ps.label.rect);
+      }
+    } else if (w.circle >= 0) {
+      cutC.push(w.circle);
+      const lb = s.circleLabels[w.circle];
+      if (lb) {
+        untake(s, lb.rect);
+      }
+    }
+  }
+  const dotPen = dashPen(s.pen);
+  const added: DraftLine[] = [];
+  const native: any[] = [];
+  items.forEach((c, i) => {
+    const w = olds[i];
+    const nid = s.nextId++;
+    let L: DraftLine;
+    if ('a' in c) {
+      const {a, b} = c;
+      const dashed = w.tool === 'dashed';
+      let dots: Seg[] = [];
+      let shut: Point | undefined;
+      if (w.tool === 'door' && w.shut && w.old) {
+        if (c.how === 'moved') {
+          const d = {x: a.x - w.a.x, y: a.y - w.a.y};
+          shut = {x: w.shut.x + d.x, y: w.shut.y + d.y};
+          dots = w.old.ink.slice(1).map(q => shiftSeg(q.seg, d));
+        } else {
+          // The hinge stays; where it shuts scales about it, as the leaf did.
+          const f = distance(a, b) / distance(w.a, w.b);
+          const away = (v: number) => Math.sign(v) * Math.round(Math.abs(v));
+          shut = {x: a.x + away((w.shut.x - w.a.x) * f), y: a.y + away((w.shut.y - w.a.y) * f)};
+          dots = arcDots(a, b, shut);
+        }
+      }
+      const dashes = dashed ? dashLayout(a, b) : [];
+      const ink = dashed ? dashes.map(seg => ({seg, pen: dotPen})) : [{seg: {start: a, end: b}, pen: w.pen}, ...dots.map(seg => ({seg, pen: dotPen}))];
+      const marks: Seg[] = [{start: a, end: b, w: dashed ? DASH_INK_PX : inkPx(w.pen.width)}, ...dots.map(q => ({...q, w: DASH_INK_PX}))];
+      L = {id: nid, a, b, value: pxToLength(distance(a, b), s.unit, s.scaleN, k), tool: w.tool, ink, label: null, box: null, marks, page: w.page, pageCircle: -1, shut, isLeader: leads.keys.has(c.key) || (w.old && w.old.isLeader) || undefined};
+      native.push({id: nid, from: w.old ? w.old.id : -1, x0: a.x, y0: a.y, x1: b.x, y1: b.y, dashes: dashed ? segsOf(dashes) : null, arc: dots.length ? segsOf(dots) : null, shut: shut ? [shut.x, shut.y] : null, page: w.page, w: w.page >= 0 ? w.w : 0});
+    } else {
+      const ink = [{seg: {start: c.c, end: c.c}, pen: w.pen, circle: {c: c.c, r: c.r}}];
+      const marks = circleMarks(c.c, c.r, inkPx(w.pen.width));
+      L = {id: nid, a: c.c, b: c.c, value: pxToLength(2 * c.r, s.unit, s.scaleN, k), tool: w.tool, ink, label: null, box: null, marks, page: -1, pageCircle: w.circle};
+      native.push({id: nid, from: w.old ? w.old.id : -1, circ: [c.c.x, c.c.y, c.r], page: -1, w: w.old ? 0 : w.w});
+    }
+    s.marks.push(...L.marks);
+    added.push(L);
+  });
+  // Labels once all the new ink is in the marks, so none sits on a line that just moved there.
+  const T = edit.kind === 'line' ? items.findIndex(c => c.key === t.key) : -1;
+  const lenOf = (p: Point, q: Point) => distance(p, q);
+  items.forEach((c, i) => {
+    const w = olds[i];
+    const L = added[i];
+    if (!w.label) {
+      return;
+    }
+    const lead = leads.shift.get(c.key);
+    if (lead && w.box) {
+      // A page circle's label on a leader in the note: it moves with the leader, its text set again.
+      L.label = c.how === 'moved' ? w.label : text;
+      L.box = {...w.box, rect: refitLabel(shiftRect(w.box.rect, lead), w.box.align, L.label)};
+      s.taken.push(L.box.rect);
+      return;
+    }
+    if (c.how === 'moved' && w.box) {
+      const d = {x: L.a.x - w.a.x, y: L.a.y - w.a.y};
+      const rect = shiftRect(w.box.rect, d);
+      if (onArea(rect)) {
+        L.label = w.label;
+        L.box = {...w.box, rect};
+        s.taken.push(rect);
+        if (w.old && w.old.leader) {
+          L.leader = w.old.leader.map(q => ({...shiftSeg(q, d), w: DASH_INK_PX}));
+          L.marks.push(...L.leader);
+          s.marks.push(...L.leader);
+        }
+        return;
+      }
+    }
+    if (c.how !== 'stretched') {
+      labelLine(s, L, c.how === 'moved' ? w.label : text, w.box ? w.box.side : undefined);
+      return;
+    }
+    // Stretched: alongside the line tapped and by as much, it changed by what the typed length did.
+    let along = false;
+    if (T >= 0 && i !== T && 'a' in c) {
+      const tw = olds[T];
+      const tc = items[T] as LineChange;
+      const tl = lenOf(tw.a, tw.b);
+      const zl = lenOf(w.a, w.b);
+      const cross = Math.abs(((tw.b.x - tw.a.x) * (w.b.y - w.a.y) - (tw.b.y - tw.a.y) * (w.b.x - w.a.x)) / (tl * zl));
+      along = cross < 0.02 && Math.abs(lenOf(c.a, c.b) - zl - (lenOf(tc.a, tc.b) - tl)) <= 1.5;
+    }
+    const circle = w.label.startsWith('Ø');
+    const parsed = parseLabel(circle ? w.label.slice(1) : w.label);
+    const kind: LabelKind = parsed ? parsed.kind : s.unit === 'mm' ? 'mm' : 'ftin';
+    const px = 'a' in c ? lenOf(c.a, c.b) : 2 * c.r;
+    const mm = parsed && along ? parsed.mm + typedMm - t.mm : (px / k) * s.scaleN;
+    const now = labelText(fromMm(mm, kind === 'mm' ? 'mm' : 'ftin'), kind);
+    labelLine(s, L, circle ? `Ø${now}` : now, w.box ? w.box.side : undefined);
+  });
+  const done = DraftNative ? await DraftNative.edit({id, remove: removed.map(L => L.id), cutPages: cutP, cutCircles: cutC, add: native}).catch(() => false) : false;
+  if (!done) {
+    added.forEach(L => forget(s, L));
+    removed.forEach(L => restore(s, L));
+    retake(s, cutP, cutC);
+    log('draft.dim.refused', {id, keys: items.map(c => c.key)});
+    return false;
+  }
+  s.drawn.push(...added);
+  const areas = refreshAreas(s);
+  s.steps.push({id, added: [...added, ...areas.added], removed: [...removed, ...areas.removed], cutPages: cutP, cutCircles: cutC, dim: true});
+  s.version++;
+  showSession(s);
+  buildSticker(s);
+  log('draft.dim', {
+    id,
+    target: t.key,
+    from: t.text,
+    to: text,
+    kind: edit.kind,
+    changes: items.map((c, i) => ({key: c.key, how: c.how, id: added[i].id, ...('a' in c ? {a: c.a, b: c.b} : {c: c.c, r: c.r}), label: added[i].label})),
+    cutPages: cutP,
+    cutCircles: cutC,
+    areas: areas.added.map(L => L.label),
+  });
+  return true;
+}
+
+/**
+ * Done, for a page circle Dim changed: lasso it (selectCircle) and set its centre and radius to K's
+ * (setCircle: an editor edit, so one note Undo puts it back), then rewrite its label for K where K's
+ * was placed. False if it can't be found or changed: then it stays as it was. A label that can't be
+ * rewritten counts as failed on its own. What the page reads back is logged.
+ */
+async function moveCircle(s: DraftSession, K: DraftLine): Promise<boolean> {
+  const pc = s.circles[K.pageCircle];
+  const c = K.ink.length ? K.ink[0].circle : undefined;
+  if (!pc || !c) {
+    return false;
+  }
+  const g = await selectCircle(pc.c, pc.r);
+  const done = !!g && (await setCircle(g, pc.r, c.c, c.r));
+  let label: boolean | undefined;
+  const old = s.circleLabels[K.pageCircle];
+  if (done && old && K.label && K.box) {
+    label = await rewriteLabel({num: -1, text: old.text, rect: old.rect}, K.label, K.box, s.marks);
+    if (!label) {
+      s.failed++;
+    }
+  }
+  const after = done ? await circlesNear(s.path, s.page, c.c) : [];
+  log('draft.circle.move', {from: {c: pc.c, r: pc.r}, to: {c: c.c, r: c.r}, selected: !!g, done, label, after});
+  return done;
+}
+
 /** The bar's counts, the labels Draft's view draws, and whether the card may change the scale. */
 function showSession(s: DraftSession) {
   const bar = store.get().draft;
   if (bar && store.get().mode === 'draft' && draft === s) {
-    const labels: DraftLabel[] = s.drawn.flatMap(L => (L.label && L.box ? [{id: L.id, text: L.label, ...L.box.rect, align: L.box.align}] : []));
-    // The old labels of page lines Trim cut, painted over until Done rewrites them.
-    const masks: DraftLabel[] = cutPages(s).flatMap(n => {
-      const t = s.segs[n] && (s.segs[n] as PageSeg).label;
-      return t ? [{id: -1, text: t.text, ...t.rect, align: t.align}] : [];
-    });
-    const trims = s.steps.filter(x => x.removed.length || x.cutPage >= 0).length;
-    const circles = s.drawn.filter(L => L.ink.length === 1 && L.ink[0].circle).length;
-    store.set({draft: {...bar, lines: s.drawn.filter(L => L.page < 0).length - circles, circles, trims, failed: s.failed, labels, masks, scaleLock: scaleLock(s)}});
+    const labels: DraftLabel[] = s.drawn.flatMap(L => (L.label && L.box ? [{id: L.id, text: L.label, ...L.box.rect, align: L.box.align, leader: L.leader ? segsOf(L.leader) : undefined}] : []));
+    // The old labels of page lines Trim cut or Dim changed, and of page circles Dim changed, painted
+    // over until Done rewrites them.
+    const old = [...cutPages(s).map(n => s.segs[n] && (s.segs[n] as PageSeg).label), ...cutCircles(s).map(n => s.circleLabels[n])];
+    const masks: DraftLabel[] = old.flatMap(t => (t ? [{id: -1, text: t.text, ...t.rect, align: t.align}] : []));
+    const trims = s.steps.filter(x => !x.dim && (x.removed.length || x.cutPages.length)).length;
+    const dims = s.steps.filter(x => x.dim).length;
+    const areas = s.drawn.filter(L => L.area).length;
+    const mine = s.drawn.filter(L => L.page < 0 && L.pageCircle < 0 && !L.area);
+    const circles = mine.filter(L => L.ink.length === 1 && L.ink[0].circle).length;
+    store.set({draft: {...bar, lines: mine.length - circles, circles, trims, dims, areas, failed: s.failed, labels, masks, scaleLock: scaleLock(s)}});
   }
 }
 
 /**
- * The session's lines the sticker holds: all but the pieces page lines become (keepers), and any of
- * page lines `skip` (whose move failed at Done).
+ * The session's lines the sticker holds: all but the pieces page lines become (keepers), the
+ * circles page circles become (Done changes those in place), and any of page lines `skip` (whose
+ * move failed at Done).
  */
 function stickerLines(s: DraftSession, skip: Set<number> = new Set()): DraftLine[] {
   const keep = new Set(keepers(s).values());
-  return s.drawn.filter(L => !keep.has(L) && !skip.has(L.page));
+  return s.drawn.filter(L => !keep.has(L) && L.pageCircle < 0 && !skip.has(L.page));
 }
 
-/** The sticker's ink: stickerLines' lines, dashes and dots. */
-const sessionInk = (s: DraftSession, skip?: Set<number>): Ink[] => stickerLines(s, skip).flatMap(L => L.ink);
+/**
+ * The sticker's ink: stickerLines' lines, dashes, dots and leaders; and the new leaders of page
+ * circles Dim changed (Done changes the circles in place, but a leader is new), but those in
+ * `skipCircles` (whose change failed at Done).
+ */
+const sessionInk = (s: DraftSession, skip?: Set<number>, skipCircles: Set<number> = new Set()): Ink[] => [
+  ...stickerLines(s, skip).flatMap(L => inkOf(s, L)),
+  ...s.drawn.filter(L => L.pageCircle >= 0 && !skipCircles.has(L.pageCircle)).flatMap(L => leaderInk(s, L)),
+];
 
 /**
  * Builds the session's sticker from every line so far, in the background (StickerModule's own
@@ -887,8 +1768,9 @@ async function moveLine(s: DraftSession, ps: PageSeg, K: DraftLine): Promise<boo
 }
 
 /**
- * At Done: the session into the note. First the page lines Trim cut, while the page is as Draft read
- * it: each moved to its longest piece (moveLine). Then the page's scale note, if it has none or the
+ * At Done: the session into the note. First the page lines Trim cut or Dim changed, while the page is
+ * as Draft read it: each moved to its longest piece (moveLine); and the page circles Dim changed
+ * (moveCircle). Then the page's scale note, if it has none or the
  * card changed it; each
  * label (an Undo step each); then every other line as one sticker (sticker.ts: one lasso flash, one
  * Undo step), the one built meanwhile if it is of the session as it ended (after waiting for a build
@@ -930,6 +1812,23 @@ async function writeSession(s: DraftSession) {
       info.moved = keep.size - skip.size;
       info.moveMs = Date.now() - t0;
     }
+    // Page circles Dim changed: each changed in place, while the page is still as Draft read it.
+    const rings = s.drawn.filter(L => L.pageCircle >= 0);
+    const skipCircles = new Set<number>();
+    if (rings.length) {
+      const t0 = Date.now();
+      let moved = 0;
+      for (const K of rings) {
+        if (await moveCircle(s, K)) {
+          moved++;
+        } else {
+          skipCircles.add(K.pageCircle);
+          s.failed++;
+        }
+      }
+      info.circlesMoved = moved;
+      info.circleMs = Date.now() - t0;
+    }
     // The scale note: written on a page that has none, rewritten if the card changed an empty
     // page's scale (Matt, 2026-12-06: at Done, and only if something was drawn).
     if (!s.note || s.note.scaleN !== s.scaleN) {
@@ -948,9 +1847,11 @@ async function writeSession(s: DraftSession) {
       }
     }
     info.labelMs = Date.now() - t1;
-    const ink = inkLines.flatMap(L => L.ink);
+    // Each line's ink, then the new leaders of the page circles Done changed.
+    const groups = [...inkLines.map(L => inkOf(s, L)), ...rings.filter(L => !skipCircles.has(L.pageCircle)).map(L => leaderInk(s, L))].filter(g => g.length);
+    const ink = groups.flat();
     if (ink.length) {
-      const prebuilt = !skip.size && s.built && s.built.version === s.version && s.built.path ? {path: s.built.path, info: s.built.info} : null;
+      const prebuilt = !skip.size && !skipCircles.size && s.built && s.built.version === s.version && s.built.path ? {path: s.built.path, info: s.built.info} : null;
       info.prebuilt = !!prebuilt;
       const made = prebuilt || (await makeSticker(ink, s.page));
       Object.assign(info, made.info);
@@ -958,8 +1859,8 @@ async function writeSession(s: DraftSession) {
       if (info.result === 'none') {
         // Line by line; after a refusal the rest of that line is skipped, and it counts as failed.
         info.written = 0;
-        for (const L of inkLines) {
-          for (const item of L.ink) {
+        for (const g of groups) {
+          for (const item of g) {
             const r: any = await PluginCommAPI.insertGeometry(inkGeometry(item));
             if (!ok(r)) {
               info.refused = r && r.error;
