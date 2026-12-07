@@ -4,12 +4,13 @@
  *
  * Scales belong to pages (Matt, 2026-12-02) and live on the page itself, as a scale note in the
  * bottom bar (pageLayout.ts). The settings file only holds the scale last picked, for pages ToScale
- * hasn't used yet. Files from 0.3.0 also hold per-note scales ("noteScales"); those are ignored.
+ * hasn't used yet. Files from 0.3.0 also hold per-note scales ("noteScales"), and files from 0.10.3
+ * to 0.11.0 an Active switch ("enabled"); those are ignored.
  */
 import type {Unit} from './geometry';
 
 export type Settings = {
-  /** What the keypad types in. */
+  /** What Draft measures new lines in. */
   unit: Unit;
   /**
    * Scale 1:N a page gets the first time ToScale is used on it: the one last picked in Settings >
@@ -21,12 +22,6 @@ export type Settings = {
   draftLabels: boolean;
   /** How many sides Draft's Polygon tool draws (0.11.0): one of POLYGON_SIDES. */
   draftSides: number;
-  /**
-   * ToScale is on: it watches pen lifts and offers Draft and its lasso buttons. Off, it does none
-   * of that, so nothing of ToScale's runs while the pen is in use; only the settings open, to turn
-   * it back on (Matt, 2026-12-04, 0.10.3-0.10.4).
-   */
-  enabled: boolean;
 };
 
 /**
@@ -53,7 +48,7 @@ export function nextSides(n: number): number {
   return POLYGON_SIDES[(i + 1) % POLYGON_SIDES.length];
 }
 
-export const DEFAULT_SETTINGS: Settings = {unit: 'ftin', defaultScaleN: 50, draftLabels: false, draftSides: 6, enabled: true};
+export const DEFAULT_SETTINGS: Settings = {unit: 'ftin', defaultScaleN: 50, draftLabels: false, draftSides: 6};
 
 export function validScale(n: unknown): n is number {
   return typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= MAX_SCALE;
@@ -76,7 +71,6 @@ export function parseSettings(text: string | null | undefined): Settings {
     defaultScaleN: validScale(raw.defaultScaleN) ? raw.defaultScaleN : DEFAULT_SETTINGS.defaultScaleN,
     draftLabels: typeof raw.draftLabels === 'boolean' ? raw.draftLabels : DEFAULT_SETTINGS.draftLabels,
     draftSides: POLYGON_SIDES.includes(raw.draftSides) ? raw.draftSides : DEFAULT_SETTINGS.draftSides,
-    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_SETTINGS.enabled,
   };
 }
 

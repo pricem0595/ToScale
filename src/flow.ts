@@ -1,58 +1,59 @@
 /**
- * ToScale's flows. Set length, Set fixed and Unfix act on a lassoed line (the lasso toolbar's ⋯
- * menu), the settings card holds the units and scales, and Draft mode (at the end) draws lines live.
- *
- * Fixed lines (fixed.ts): Set length keeps the end of the line that lies on a fixed line and moves
- * the other. While ToScale is on (its settings' Active switch), after each pen lift it looks for a
- * lasso and, when it holds one straight line, shows only the buttons that fit it: a disabled plugin
- * button is left out of the lasso menu (0.10.0 probe on the Nomad). Each button also checks the line
- * itself when tapped.
+ * ToScale's flows. Since 0.12.0 ToScale is Draft mode (Matt, 2026-12-06): its one button opens Draft,
+ * which draws lines and shapes live and writes them into the note at Done. Draft's settings card
+ * (its toolbar's gear, and by itself on a page with no scale note) holds the page's scale, the units
+ * and Convert labels. Outside Draft nothing of ToScale's runs: no pen listener, no lasso buttons.
  */
 import {NativeModules} from 'react-native';
 import {PluginCommAPI, PluginFileAPI, PluginManager} from 'sn-plugin-lib';
 import {DASH_INK_PX, DraftTool, Pen, dashPen, dashSegs, doors, draftStep, dropDots, joinDashes, leafPen, notePen, segsOf, toolNamed} from './draft';
 import {PageText, Seg, clearOf, findSeg, inkPx, spotFor} from './drawing';
-import {ANCHOR, anchorLines, fixedLines, lassoButtons, lengthPlan} from './fixed';
-import {MIN_LINE_PX, Point, Unit, cardSide, distance, insidePage, lengthToPx, pxPerMm, resizeLine} from './geometry';
-import {Entry, entryText, entryValue} from './keypad';
-import {PageLine, awaitLine, findLine, isStraightLine, readLine, selectLine, setLinePoints} from './lineOps';
+import {Point, Unit, distance, pxPerMm} from './geometry';
+import {PageLine, findLine, selectLine, setLinePoints} from './lineOps';
 import {errorText, log} from './log';
-import {PageCircle, PageDrawing, convertLabels, findLineLabel, insertLabel, liftText, readDrawing, readLinesAndText, rewriteLabel} from './labelOps';
-import {LabelBox, LabelKind, entryKind, labelText, placeLabelClear} from './labels';
+import {PageCircle, PageDrawing, convertLabels, insertLabel, readDrawing, rewriteLabel} from './labelOps';
+import {LabelBox, LabelKind, convertLabel, labelText, placeLabelClear} from './labels';
 import type {Rect} from './pageLayout';
 import {insertScaleNote, pageIsEmpty, readPageScale, rewriteScaleNote} from './pageScale';
 import {NO_PERMISSION, permissionGate} from './permissions';
-import {nextSides, scaleText} from './settings';
-import {getSettings, updateSettings} from './settingsStore';
-import {DraftLabel, isSheet, store} from './store';
+import {nextSides} from './settings';
+import {getSettings, loadSettings, updateSettings} from './settingsStore';
+import {CONVERTING, DraftLabel, DraftState, ScaleLock, store} from './store';
 import {Ink, inkGeometry, inkPoints, makeSticker, placeSticker} from './sticker';
 
-/** The lasso menu's buttons (registered in index.js). */
-export const SET_LENGTH_BUTTON = 20;
-export const SET_FIXED_BUTTON = 21;
-export const UNFIX_BUTTON = 22;
-/** Plugins menu > Draft (0.9.0). Hidden while ToScale is off, like the lasso buttons. */
+/**
+ * Plugins menu > ToScale (registered in index.js), which opens Draft: the Draft button's id since
+ * 0.9.0, renamed ToScale in 0.12.0.
+ */
 export const DRAFT_BUTTON = 30;
 
-const SCREEN_HEIGHT = 1872;
-const PEN = 2;
-const ACTION_UP = 1;
-
-/** A card is open or an edit is running; lifts and button taps are ignored until it ends. */
+/** Draft is opening or open, or a message is up; another tap on the button is ignored until it ends. */
 let busy = false;
-/** Set while an edit is being applied, so the view closing doesn't count as a cancel. */
+/** Set while Done writes the session, so the view closing doesn't end it twice. */
 let applying = false;
 /** Checks ToScale's file permissions; with true, asks for missing ones (permissions.ts). */
 const ensurePermissions = permissionGate(PluginManager, log);
+
+/** A native wait (WaitModule.kt): JS timers stall while the plugin view is closed. */
+const Wait: {wait(ms: number): Promise<void>} | undefined = NativeModules.ToScaleWait;
 
 /** Draft mode's session (0.9.0, at the end of this file), or null when it isn't open. */
 type DraftSession = {
   path: string;
   page: number;
+  /** The page's width in px. */
+  width: number;
+  /** The session's scale: the page's, or for a page with no scale note, the one picked in the card. */
   scaleN: number;
+  /** What new lines measure in (Settings > Units, which the card can change mid-session). */
   unit: Unit;
-  /** The page has a scale note; if not, Done writes one first. */
-  pinned: boolean;
+  /**
+   * The page's scale note when Draft opened, or null: Done writes one if there's none, or rewrites
+   * it if the card changed the scale (only an empty page's can change).
+   */
+  note: {scaleN: number; rect: Rect} | null;
+  /** Nothing but its scale note is on the page; null until checked (only a page with a note is). */
+  pageEmpty: boolean | null;
   pen: Pen;
   /** The page's ink and text boxes when Draft opened, plus what Draft added since: for label spots. */
   marks: Seg[];
@@ -84,178 +85,9 @@ let draft: DraftSession | null = null;
 
 const ok = (r: any) => (r && r.success ? r.result : undefined);
 
-// ---------- The lasso menu: which buttons it shows ----------
-
-type Shown = {setLength: boolean; setFixed: boolean; unfix: boolean};
-const EVERY_BUTTON: Shown = {setLength: true, setFixed: true, unfix: true};
-/** What ToScale last told the note app; all three are on until the first lasso is checked. */
-let shown: Shown = {...EVERY_BUTTON};
-/** Counts pen lifts, so a slow check gives way to the next one. */
-let liftCount = 0;
-/**
- * How long after a pen lift ToScale looks for the lasso it may have closed. The note app makes the
- * lasso a moment after the lift (345 ms in Matt's pen test, 2026-12-04), and the ⋯ menu lists its
- * buttons about 30 ms after the tap that opens it. A check made only at the lift found no lasso, so
- * the buttons were set by the next lift (the tap on ⋯), too late for that menu: one lasso behind.
- */
-const LASSO_WAIT_MS = 1200;
-const LASSO_POLL_MS = 80;
-/** A native wait (WaitModule.kt): JS timers stall while the plugin view is closed. */
-const Wait: {wait(ms: number): Promise<void>} | undefined = NativeModules.ToScaleWait;
-
-/** The button changes, one after another, so two checks never interleave theirs. */
-let buttonQueue: Promise<void> = Promise.resolve();
-
-/** Turn the lasso buttons on or off (a button that's off is left out of the lasso menu). */
-function showButtons(want: Shown): Promise<void> {
-  const run = async () => {
-    const ids: [keyof Shown, number][] = [
-      ['setLength', SET_LENGTH_BUTTON],
-      ['setFixed', SET_FIXED_BUTTON],
-      ['unfix', UNFIX_BUTTON],
-    ];
-    for (const [k, id] of ids) {
-      if (shown[k] !== want[k]) {
-        await PluginManager.setButtonState(id, want[k]);
-        shown = {...shown, [k]: want[k]};
-      }
-    }
-  };
-  buttonQueue = buttonQueue.then(run, run);
-  return buttonQueue;
-}
-
-const NO_BUTTON: Shown = {setLength: false, setFixed: false, unfix: false};
-/** The pen listener while ToScale is on; null while it's off. */
-let motion: {remove(): void} | null = null;
-/** What ToScale last told the host about the Draft button; null until it's set at boot. */
-let draftButtonOn: boolean | null = null;
-
-/** Show or hide Plugins menu > Draft, in the same queue as the lasso buttons. */
-function showDraftButton(on: boolean): Promise<void> {
-  const run = async () => {
-    if (draftButtonOn !== on) {
-      await PluginManager.setButtonState(DRAFT_BUTTON, on);
-      draftButtonOn = on;
-    }
-  };
-  buttonQueue = buttonQueue.then(run, run);
-  return buttonQueue;
-}
-
-/**
- * ToScale on: listen to the pen, show the lasso buttons that fit each lasso (all three until one is
- * checked, so each still works and explains itself if lifts are never heard), and offer Draft. Off:
- * stop listening, which unregisters the listener with the host so it stops sending ToScale pen
- * events, and hide Draft and the lasso buttons. Only the settings button stays, to turn it back on
- * (Matt, 2026-12-04: Draft is part of ToScale, so it goes off with it).
- */
-function watch(on: boolean): Promise<void> {
-  if (on && !motion) {
-    motion = PluginManager.registerMotionListener(1, {onMsg: onMotion});
-  } else if (!on && motion) {
-    motion.remove();
-    motion = null;
-    liftCount++; // a check still running gives way
-  }
-  showButtons(on ? EVERY_BUTTON : NO_BUTTON);
-  return showDraftButton(on);
-}
-
-/**
- * At boot, once the buttons are registered and the settings read. The host may remember each
- * button's last state, so every one is set.
- */
-export function startWatching() {
-  const on = getSettings().enabled;
-  shown = on ? {...NO_BUTTON} : {...EVERY_BUTTON};
-  draftButtonOn = null;
-  watch(on).catch(e => log('lasso.buttons.throw', errorText(e)));
-  log('watch', {on, wait: !!Wait});
-}
-
-/** Settings > Active: On or Off (Matt, 2026-12-04: nothing should run when it isn't needed). */
-export function setEnabled(on: boolean) {
-  if (getSettings().enabled === on) {
-    return;
-  }
-  updateSettings(x => ({...x, enabled: on}));
-  watch(on).catch(e => log('lasso.buttons.throw', errorText(e)));
-  log('watch', {on});
-}
-
-/**
- * Every pen lift on the page (the motion listener sees each one). If it closed a lasso round one
- * straight line, show the buttons that fit that line; any other lasso gets all three.
- */
-function onMotion(ev: any) {
-  if (!ev || ev.toolType !== PEN || ev.action !== ACTION_UP || busy || draft) {
-    return;
-  }
-  const n = ++liftCount;
-  checkLasso(n).catch(e => log('lasso.buttons.throw', errorText(e)));
-}
-
-const total = (counts: any) => Object.values(counts || {}).reduce((a: number, v) => a + (typeof v === 'number' ? v : 0), 0);
-
-async function checkLasso(n: number) {
-  const t = Date.now();
-  let counts: any = null;
-  let reads = 0;
-  let reset = false;
-  while (n === liftCount && !busy) {
-    reads++;
-    // This runs after every stroke, handwriting included: no lasso is the usual answer, not an error.
-    let c: any = null;
-    try {
-      c = ok(await PluginCommAPI.getLassoElementTypeCounts());
-    } catch {
-      c = null;
-    }
-    if (total(c) > 0) {
-      counts = c;
-      break;
-    }
-    // No lasso (yet): every button on, so a menu opened before this check ends lists all three
-    // (each explains itself) rather than the buttons that fitted the last lasso.
-    if (!reset) {
-      reset = true;
-      await showButtons(EVERY_BUTTON);
-    }
-    if (!Wait || Date.now() - t >= LASSO_WAIT_MS) {
-      break;
-    }
-    await Wait.wait(LASSO_POLL_MS);
-  }
-  if (!counts || n !== liftCount || busy) {
-    return;
-  }
-  const found = Date.now() - t;
-  let want = EVERY_BUTTON;
-  let line = -1;
-  if (counts.straightLineNum === 1) {
-    const geos: any[] = ok(await PluginCommAPI.getLassoGeometries()) || [];
-    const g = geos.find(x => x && x.type === 'straightLine');
-    const path = ok(await PluginCommAPI.getCurrentFilePath());
-    const page = ok(await PluginCommAPI.getCurrentPageNum());
-    if (g && typeof path === 'string' && typeof page === 'number') {
-      const r = await readLinesAndText(path, page);
-      line = findSeg({start: g.points[0], end: g.points[1]}, r.lines, 3);
-      if (line >= 0) {
-        want = lassoButtons(line, r.lines, fixedLines(r.texts, r.lines));
-      }
-    }
-  }
-  if (n !== liftCount || busy) {
-    return;
-  }
-  await showButtons(want);
-  log('lasso.buttons', {reads, found, lines: counts.straightLineNum, items: total(counts), line, want, ms: Date.now() - t});
-}
-
 // ---------- Cards ----------
 
-/** Plugin view lifecycle: state 3 means the view closed. Unless an edit is running, that's a cancel. */
+/** Plugin view lifecycle: state 3 means the view closed. Under Draft, that ends the session. */
 export function onLife(msg: any) {
   if (!msg || msg.state !== 3 || applying) {
     return;
@@ -269,8 +101,6 @@ export function onLife(msg: any) {
   if (busy) {
     log('view.closed');
     finish();
-  } else if (store.get().mode === 'settings') {
-    store.set({mode: 'idle'});
   }
 }
 
@@ -288,448 +118,224 @@ export async function dismissMessage() {
 function finish() {
   busy = false;
   draft = null;
-  store.set({mode: 'idle', line: null, error: null, draft: null});
+  store.set({mode: 'idle', draft: null});
   PluginCommAPI.clearElementCache();
 }
 
-/** Cancel, ✕, or a tap outside the card: leave the line as it is. */
-export async function cancel() {
-  if (applying) {
-    return;
-  }
-  finish();
-  await PluginManager.closePluginView();
-}
-
-// ---------- The lasso buttons ----------
-
-/**
- * The line a lasso button was tapped for. The buttons are registered with showType 1, so the host
- * has already opened the view and blocked the pen: a card or message replaces the empty view. The
- * lasso must hold exactly one straight line (its label and anchor may come too); anything else gets
- * a message. The user's lasso is ended here, while the card is up: ToScale's own lasso comes later,
- * and one made right after another ends can be dropped (0.4.1).
- */
-async function lassoedLine(button: string): Promise<PageLine | null> {
-  if (busy) {
-    log('lasso.busy', {button});
-    return null;
-  }
-  busy = true;
-  try {
-    if (!(await ensurePermissions(true))) {
-      store.set({mode: 'message', message: NO_PERMISSION});
-      return null;
-    }
-    const list: any[] = ok(await PluginCommAPI.getLassoElements()) || [];
-    const lines = list.filter(isStraightLine).map(el => el.numInPage);
-    log('lasso.pick', {button, count: list.length, types: list.map(el => el && el.type), lines});
-    list.forEach(el => el && el.uuid && PluginCommAPI.recycleElement(el.uuid));
-    const ended: any = await PluginCommAPI.setLassoBoxState(2);
-    log('lasso.ended', {ok: !!ok(ended)});
-    if (lines.length !== 1) {
-      store.set({
-        mode: 'message',
-        message: lines.length === 0 ? `Lasso a straight line, then tap ${button}.` : `Lasso just one straight line, then tap ${button}.`,
-      });
-      return null;
-    }
-    const line = await readLine(lines[0]);
-    if (!line) {
-      store.set({mode: 'message', message: "Couldn't read the lassoed line. Nothing was changed."});
-    }
-    return line;
-  } catch (e) {
-    log('lasso.pick.throw', errorText(e));
-    store.set({mode: 'message', message: 'Something went wrong. Nothing was changed.'});
-    return null;
-  }
-}
-
-const NOT_SET: Record<string, string> = {
-  free:
-    "Set length moves a line away from a fixed line, and this one doesn't touch one. " +
-    'Fix the line it should grow from first: lasso that line and tap Set fixed.',
-  both: 'Both ends of this line are on fixed lines, so neither end can move. Unfix one of them first.',
-  fixed: 'This line is fixed. To change its length, lasso it and tap Unfix first.',
-  gone: "Couldn't find the lassoed line on the page. Nothing was changed.",
-};
-
-/** The lasso menu's Set length: the keypad, for a line with one end on a fixed line. */
-export async function setLengthFromLasso() {
-  const line = await lassoedLine('Set length');
-  if (!line) {
-    return;
-  }
-  try {
-    const r = await readLinesAndText(line.path, line.page);
-    const i = findSeg({start: line.start, end: line.end}, r.lines, 3);
-    const plan = i < 0 ? {refused: 'gone' as const} : lengthPlan(i, r.lines, fixedLines(r.texts, r.lines));
-    log('lasso.setLength', {num: line.num, plan});
-    if ('refused' in plan) {
-      store.set({mode: 'message', message: NOT_SET[plan.refused]});
-      return;
-    }
-    // The page's scale is its scale note. A page without one uses the scale last picked in the
-    // settings, which the first Set pins by adding the note.
-    const s = getSettings();
-    const ps = await readPageScale(line.path, line.page);
-    store.set({
-      mode: 'prompt',
-      promptId: store.get().promptId + 1,
-      line,
-      keepEnd: plan.keep === 'end',
-      unit: s.unit,
-      scaleN: ps ? ps.scaleN : s.defaultScaleN,
-      pinned: !!ps,
-      side: cardSide(Math.min(line.start.y, line.end.y), Math.max(line.start.y, line.end.y), SCREEN_HEIGHT),
-      error: null,
-    });
-    log('prompt.show', {num: line.num, keep: plan.keep, side: store.get().side});
-  } catch (e) {
-    log('lasso.setLength.throw', errorText(e));
-    store.set({mode: 'message', message: 'Something went wrong. Nothing was changed.'});
-  }
-}
-
-const REASONS: Record<string, string> = {
-  empty: 'Type a length',
-  invalid: 'Not a length',
-  zero: 'The length must be more than 0',
-};
-
-/** Set on the keypad. Problems with the input keep the card open with a message. */
-export async function submit(entry: Entry) {
-  const {line, unit, scaleN, pinned, keepEnd} = store.get();
-  if (!line || applying) {
-    return;
-  }
-  const text = entryText(entry, unit);
-  const parsed = entryValue(entry, unit);
-  if (!parsed.ok) {
-    store.set({error: REASONS[parsed.reason]});
-    return;
-  }
-  const px = lengthToPx(parsed.value, unit, scaleN, pxPerMm(line.pageWidth));
-  if (px < MIN_LINE_PX) {
-    store.set({error: `Too short to draw at ${scaleText(scaleN)}`});
-    return;
-  }
-  const preview = keepEnd ? resizeLine(line.end, line.start, px) : resizeLine(line.start, line.end, px);
-  if (!preview || !insidePage(preview, line.pageWidth, line.pageHeight)) {
-    store.set({error: 'Too long: the line would run off the page'});
-    return;
-  }
-
-  const label = labelText(parsed.value, entryKind(entry, unit));
-
-  applying = true;
-  try {
-    await PluginManager.closePluginView();
-    // Re-read before selecting: confirms the line is still there, and gives the note the same
-    // settling time it had in the probe (a page read between closing the view and the lasso).
-    const fresh = await readLine(line.num, 3);
-    if (!fresh) {
-      await showMessage('The line has changed or gone. Nothing was changed.');
-      return;
-    }
-    const old = await findLineLabel(fresh);
-    // The page as it is, for the label's spot below; read before the lasso, so nothing runs between
-    // selecting the line and changing it.
-    const d = await readDrawing(fresh.path, fresh.page, fresh.pageWidth);
-    if (!pinned) {
-      // Before the line edit, so the first Undo reverses the line and the page keeps its scale.
-      await insertScaleNote(scaleN);
-    }
-    const g = await selectLine(fresh);
-    if (!g) {
-      await showMessage("Couldn't select just this line (another line lies on top of it). Nothing was changed.");
-      return;
-    }
-    // Compute from the editor's own copy of the points: it can differ from the page copy by a
-    // pixel, and mixing the two would tilt a vertical or horizontal line. The end on the fixed line
-    // stays where it is.
-    const [p0, p1] = g.points;
-    const moved = keepEnd ? resizeLine(p1, p0, px) : resizeLine(p0, p1, px);
-    if (!moved || !insidePage(moved, line.pageWidth, line.pageHeight)) {
-      await PluginCommAPI.setLassoBoxState(2);
-      await showMessage('Too long: the line would run off the page. Nothing was changed.');
-      return;
-    }
-    const seg = keepEnd ? {start: moved, end: p1} : {start: p0, end: moved};
-    // The label's spot avoids the page's other ink and text (Matt, 2026-12-02): the line itself as
-    // it will be, not as drawn, and not this line's old label, which is being replaced.
-    const was = findSeg({start: fresh.start, end: fresh.end}, d.marks, 3);
-    const marks = [...d.marks.filter((_, i) => i !== was), {...seg, w: inkPx(g.penWidth)}];
-    const taken = d.texts.filter(t => !(old && Math.abs(t.rect.left - old.rect.left) <= 3 && Math.abs(t.rect.top - old.rect.top) <= 3)).map(t => t.rect);
-    const spot = spotFor(seg, label, clearOf(marks, taken), marks);
-    const box = spot.box;
-    const done = await setLinePoints(g, seg.start, seg.end);
-    log('submit', {text, label, value: parsed.value, unit, scaleN, px: Math.round(px * 10) / 10, keepEnd, seg, side: box.side, clear: spot.clear, done});
-    if (!done) {
-      await showMessage('The Nomad refused the change. Nothing was changed.');
-      return;
-    }
-    // The label after the line, so the first Undo takes back the label and the second the line.
-    // Lasso edits need the lasso to hold only the element they change (0.6.0: 908 and 909 with a
-    // line and its label lassoed together), so an old label gets its own lasso, once the page
-    // shows the new line.
-    let labelled: boolean;
-    if (old) {
-      const reads = await awaitLine(fresh.path, fresh.page, seg.start, seg.end, 1);
-      labelled = await rewriteLabel(old, label, box, marks);
-      if (!labelled) {
-        await awaitLine(fresh.path, fresh.page, seg.start, seg.end, 4);
-        labelled = await rewriteLabel(old, label, box, marks);
-      }
-      log('label.after', {reads, labelled});
-    } else {
-      labelled = await insertLabel(label, box);
-    }
-    if (!labelled) {
-      await showMessage(old ? "The line is set, but its old label couldn't be updated." : "The line is set, but its label couldn't be written.");
-    }
-  } catch (e) {
-    log('submit.throw', errorText(e));
-    await showMessage('Something went wrong; the line may not have changed.');
-  } finally {
-    applying = false;
-    if (store.get().mode !== 'message') {
-      finish();
-    }
-  }
-}
-
-/**
- * The lasso menu's Set fixed: write the anchor beside the line, where a label would go and clear of
- * the page's ink and text, at a spot where it is nearer this line than any other (the anchor
- * belongs to the nearest line). One Undo removes it.
- */
-export async function setFixedFromLasso() {
-  const line = await lassoedLine('Set fixed');
-  if (!line) {
-    return;
-  }
-  applying = true;
-  try {
-    const d = await readDrawing(line.path, line.page, line.pageWidth);
-    const i = findSeg({start: line.start, end: line.end}, d.lines, 3);
-    if (i < 0) {
-      store.set({mode: 'message', message: NOT_SET.gone});
-      return;
-    }
-    if (fixedLines(d.texts, d.lines).has(i)) {
-      store.set({mode: 'message', message: 'This line is already fixed.'});
-      return;
-    }
-    const base = clearOf(d.marks, d.texts.map(t => t.rect));
-    const own = (r: Rect) => base(r) && anchorLines([{text: ANCHOR, rect: r}], d.lines)[0] === i;
-    const spot = spotFor(d.lines[i], ANCHOR, own, d.marks);
-    store.set({mode: 'idle'});
-    await PluginManager.closePluginView();
-    const done = await insertLabel(ANCHOR, spot.box);
-    log('fixed.set', {num: line.num, line: d.lines[i], rect: spot.box.rect, clear: spot.clear, done});
-    if (!done) {
-      await showMessage("Couldn't write the anchor. The line isn't fixed.");
-    }
-  } catch (e) {
-    log('fixed.set.throw', errorText(e));
-    await showMessage('Something went wrong. The line may not be fixed.');
-  } finally {
-    applying = false;
-    if (store.get().mode !== 'message') {
-      finish();
-    }
-  }
-}
-
-/** The lasso menu's Unfix: delete the line's anchor (one Undo puts it back). */
-export async function unfixFromLasso() {
-  const line = await lassoedLine('Unfix');
-  if (!line) {
-    return;
-  }
-  applying = true;
-  try {
-    const d = await readDrawing(line.path, line.page, line.pageWidth);
-    const i = findSeg({start: line.start, end: line.end}, d.lines, 3);
-    const of = anchorLines(d.texts, d.lines);
-    const anchors = i < 0 ? [] : d.texts.filter((_, k) => of[k] === i);
-    if (!anchors.length) {
-      store.set({mode: 'message', message: "This line isn't fixed."});
-      return;
-    }
-    store.set({mode: 'idle'});
-    await PluginManager.closePluginView();
-    let gone = 0;
-    for (const t of anchors) {
-      // The user's lasso has just ended: a lasso made straight after can be dropped, so a second try.
-      if ((await liftText(line.path, line.page, t, d.marks)) || (await liftText(line.path, line.page, t, d.marks))) {
-        gone++;
-      }
-    }
-    log('fixed.unfix', {num: line.num, anchors: anchors.length, gone});
-    if (gone < anchors.length) {
-      await showMessage("Couldn't remove the anchor. Lasso the anchor itself and delete it.");
-    }
-  } catch (e) {
-    log('fixed.unfix.throw', errorText(e));
-    await showMessage('Something went wrong. The line may still be fixed.');
-  } finally {
-    applying = false;
-    if (store.get().mode !== 'message') {
-      finish();
-    }
-  }
-}
-
-// ---------- Settings ----------
-
-/**
- * ToScale's toolbar button (Plugins menu, inside a note). It's registered with showType 1, so the
- * host has already opened the view: show the settings at once (an empty view could not be
- * closed), then fill in the page.
- */
-export async function openSettings() {
-  store.set({mode: 'settings', sheet: 'loading', error: null});
-  // The units work without permissions (the settings file is ToScale's own); the page part needs
-  // them.
-  if (!(await ensurePermissions(true))) {
-    store.set({sheet: 'denied'});
-    return;
-  }
-  const path = ok(await PluginCommAPI.getCurrentFilePath());
-  const page = ok(await PluginCommAPI.getCurrentPageNum());
-  if (typeof path !== 'string' || typeof page !== 'number') {
-    log('settings.open', {path, page, error: 'no page'});
-    store.set({sheet: null});
-    return;
-  }
-  const size = ok(await PluginFileAPI.getPageSize(path, page)) || {};
-  const ps = await readPageScale(path, page);
-  const sheet = {path, page, width: size.width || 1404, scaleN: ps ? ps.scaleN : null, noteRect: ps ? ps.noteRect : null, empty: null};
-  store.set({sheet});
-  // Once ToScale has used the page (it has a scale note), its scale can change only while nothing
-  // is drawn on it (Matt, 2026-12-04: no rescaling).
-  const empty = await pageIsEmpty(path, page);
-  const now = store.get().sheet;
-  if (isSheet(now) && now.path === path && now.page === page) {
-    store.set({sheet: {...now, empty}});
-  }
-  log('settings.open', {path, page, scaleN: sheet.scaleN, empty});
-}
+// ---------- Draft's settings card (0.12.0) ----------
 
 /** The scale picked is also the one new pages start at (Matt, 2026-12-04: one scale setting). */
 const pickScale = (n: number) => updateSettings(x => ({...x, defaultScaleN: n}));
 
 /**
- * Settings > Scale for this page. A page ToScale hasn't used yet (no scale note, handwriting or
- * not) takes the picked scale when ToScale first draws or sets a line on it, as new pages do: only
- * the setting changes (Matt, 2026-12-04). A page ToScale has used keeps its scale once it has a
- * drawing; while it's empty, its scale note is rewritten.
+ * Why the session's scale can't change now, or null if it can: once something is drawn this
+ * session, or on a page that has a scale note and a drawing (Matt, 2026-12-04: no rescaling). A page
+ * with no scale note can always take one, handwriting or not.
  */
-export async function changePageScale(newN: number) {
-  const sheet = store.get().sheet;
-  if (!isSheet(sheet) || busy) {
+function scaleLock(s: DraftSession): ScaleLock {
+  if (s.steps.length) {
+    return 'session';
+  }
+  if (s.note && s.pageEmpty !== true) {
+    return s.pageEmpty === null ? 'checking' : 'page';
+  }
+  return null;
+}
+
+/** Why the Custom keypad's scale was refused, on its info line. */
+const LOCKED: Record<Exclude<ScaleLock, null>, string> = {
+  session: 'Something is drawn: the scale stays',
+  page: 'The page has a drawing: its scale stays',
+  checking: 'Still reading the page',
+};
+
+/** Draft's gear (DraftView's "ToScaleDraftGear", index.js): the settings card over the view. */
+export function openDraftCard() {
+  const bar = store.get().draft;
+  if (!draft || !bar || !bar.view || bar.finalizing || bar.card) {
     return;
   }
-  if (sheet.scaleN === null) {
-    pickScale(newN);
-    log('page.scale', {page: sheet.page, newN, noted: false});
+  store.set({draft: {...bar, card: 'gear', convert: null}});
+  log('draft.card', {card: 'gear', scaleLock: bar.scaleLock});
+}
+
+/** Start, Close, ✕ or a tap outside the card: back to drawing, at the scale and units it shows. */
+export function closeDraftCard() {
+  const bar = store.get().draft;
+  if (!bar || !bar.card || converting) {
     return;
   }
-  if (sheet.empty !== true) {
-    log('page.scale', {page: sheet.page, newN, refused: sheet.empty === null ? 'unchecked' : 'drawn'});
+  store.set({draft: {...bar, card: null}});
+  log('draft.card', {card: null, scaleN: draft && draft.scaleN, unit: draft && draft.unit});
+}
+
+/** Gives Draft's view the session's units, scale and length step. */
+function showScale(s: DraftSession) {
+  const bar = store.get().draft;
+  if (!bar || !bar.view || draft !== s) {
     return;
   }
-  if (sheet.scaleN === newN) {
-    pickScale(newN);
-    return;
-  }
-  busy = true;
-  applying = true; // closing the view below must not count as a cancel (onLife)
-  store.set({mode: 'idle'});
-  await PluginManager.closePluginView();
-  try {
-    const noted = sheet.noteRect ? await rewriteScaleNote(sheet.noteRect, newN) : await insertScaleNote(newN);
-    // Read the note back: a call's own result has been wrong before (0.4.3).
-    const now = await readPageScale(sheet.path, sheet.page);
-    const shownN = now ? now.scaleN : null;
-    log('page.scale', {page: sheet.page, from: sheet.scaleN, newN, noted, shown: shownN});
-    if (shownN === newN) {
-      pickScale(newN);
-    } else {
-      await showMessage(`Couldn't write the page's scale note. The page is still at ${scaleText(sheet.scaleN)}.`);
-    }
-  } catch (e) {
-    log('page.scale.throw', errorText(e));
-    await showMessage("Something went wrong; the page's scale may not have changed.");
-  } finally {
-    applying = false;
-    if (store.get().mode !== 'message') {
-      finish();
-    }
-  }
+  const v = bar.view;
+  store.set({draft: {...bar, view: {...v, unit: s.unit, scaleN: s.scaleN, step: draftStep(s.unit, s.scaleN, v.pxPerMm)}}});
 }
 
 /**
- * Settings > Custom, for the open page. Returns why it can't change, or null when the change has
- * started (the view closes) or there is nothing to do.
+ * The card's scale buttons, and Custom: the session's scale, which Done writes on the page, and the
+ * one new pages start at. Returns why it can't change, or null.
  */
-export function changePageScaleCustom(n: number): string | null {
-  const sheet = store.get().sheet;
-  if (!isSheet(sheet) || (sheet.scaleN !== null && sheet.empty === null)) {
-    return 'Still reading the page';
+export function pickDraftScale(n: number): string | null {
+  const s = draft;
+  if (!s) {
+    return 'Draft is closed';
   }
-  if (sheet.scaleN !== null && !sheet.empty) {
-    return 'The page has a drawing: its scale stays';
+  const lock = scaleLock(s);
+  if (lock) {
+    log('draft.scale', {n, refused: lock});
+    return LOCKED[lock];
   }
-  changePageScale(n);
+  pickScale(n);
+  if (s.scaleN !== n) {
+    s.scaleN = n;
+    showScale(s);
+    log('draft.scale', {n, note: s.note && s.note.scaleN});
+  }
   return null;
 }
 
 /**
- * Convert (settings): rewrite every ToScale label on the open page in inches, ft + in or mm, one
- * label at a time with the editor's own text edit. One Undo step per label.
+ * The card's units, any time (Matt, 2026-12-06): lines drawn from now on measure in them; labels
+ * already placed, in the note or in the session, keep theirs.
  */
-export async function convertPageLabels(to: LabelKind) {
-  const sheet = store.get().sheet;
-  if (!isSheet(sheet) || busy) {
+export function setDraftUnit(unit: Unit) {
+  updateSettings(x => ({...x, unit}));
+  const s = draft;
+  if (s && s.unit !== unit) {
+    s.unit = unit;
+    showScale(s);
+    log('draft.unit', {unit});
+  }
+}
+
+/** Convert labels is running: the card stays up and its buttons wait. */
+let converting = false;
+
+const KIND_NAME: Record<LabelKind, string> = {in: 'inches', ftin: 'feet and inches', mm: 'mm'};
+
+/**
+ * The card's Convert labels, mid-session (Matt, 2026-12-06): every ToScale label on the page is
+ * rewritten in `to` (an Undo step each in the note, with Draft's view still open), and so are the
+ * session's labels, which Draft's view draws until Done. The page's text is read again first, so the
+ * session's labels are placed clear of the page's new ones, and the old labels of page lines Trim
+ * cut are what the page now holds.
+ */
+export async function convertDraftLabels(to: LabelKind) {
+  const s = draft;
+  const bar = store.get().draft;
+  if (!s || !bar || converting || applying) {
     return;
   }
-  busy = true;
-  applying = true;
-  store.set({mode: 'idle'});
-  await PluginManager.closePluginView();
+  converting = true;
+  store.set({draft: {...bar, convert: CONVERTING}});
+  let note: string;
   try {
-    const r = await convertLabels(sheet.path, sheet.page, sheet.width, to);
-    if (!r.labels) {
-      await showMessage('There are no ToScale labels on this page.');
-    } else if (r.failed) {
-      await showMessage(`${r.failed} of the labels couldn't be rewritten. Undo reverses the others.`);
+    if (s.building) {
+      await s.building; // no page edits while a sticker is built
     }
+    const r = await convertLabels(s.path, s.page, s.width, to);
+    await rereadTexts(s);
+    const mine = convertSessionLabels(s, to);
+    const n = r.changed + mine;
+    const failed = r.failed ? ` ${r.failed} on the page couldn't be: Undo reverses the others.` : '';
+    note =
+      r.labels + s.drawn.filter(L => L.label).length === 0
+        ? 'No ToScale labels on this page or in this session yet.'
+        : n === 0 && !r.failed
+          ? `The labels are in ${KIND_NAME[to]} already.`
+          : `${n === 1 ? 'One label' : `${n} labels`} rewritten in ${KIND_NAME[to]}.${failed}`;
+    log('draft.convert', {to, page: r, session: mine});
   } catch (e) {
-    log('page.convert.throw', errorText(e));
-    await showMessage('Something went wrong; some labels may have changed. Undo reverses them.');
+    log('draft.convert.throw', errorText(e));
+    note = 'Something went wrong; some labels may have changed. Undo reverses them.';
   } finally {
-    applying = false;
-    if (store.get().mode !== 'message') {
-      finish();
+    converting = false;
+  }
+  if (draft === s) {
+    showSession(s);
+    const b = store.get().draft;
+    if (b) {
+      store.set({draft: {...b, convert: note}});
     }
   }
 }
 
-export async function closeSettings() {
-  store.set({mode: 'idle'});
-  await PluginManager.closePluginView();
+/**
+ * The page's text boxes read again (after Convert labels rewrote them): the spots taken are the
+ * page's boxes, but not the labels of page lines Trim cut (Done rewrites those), plus the session's
+ * labels; and each page line's label is the one now beside it.
+ */
+async function rereadTexts(s: DraftSession) {
+  const d = await readDrawing(s.path, s.page, s.width);
+  for (const ps of s.segs) {
+    if (ps && ps.label) {
+      const now = d.texts.find(t => t.label && t.line && findSeg(ps.seg, [t.line], 2) === 0);
+      if (now) {
+        ps.label = now;
+      } else {
+        log('draft.convert.lost', {seg: ps.seg, label: ps.label.text});
+      }
+    }
+  }
+  const cut = new Set(cutPages(s).map(n => s.segs[n] && (s.segs[n] as PageSeg).label));
+  const page = d.texts.filter(t => !cut.has(t)).map(t => t.rect);
+  const mine = s.drawn.flatMap(L => (L.box ? [L.box.rect] : []));
+  s.taken = [...page, ...mine];
+}
+
+/**
+ * The session's labels in `to`, each changed one placed again for its new text. A circle's keeps
+ * its "Ø". Returns how many changed.
+ */
+function convertSessionLabels(s: DraftSession, to: LabelKind): number {
+  const changes: [DraftLine, string][] = [];
+  for (const L of s.drawn) {
+    if (L.label && L.box) {
+      const circle = L.label.startsWith('Ø');
+      const text = convertLabel(circle ? L.label.slice(1) : L.label, to);
+      const next = text === null ? L.label : circle ? `Ø${text}` : text;
+      if (next !== L.label) {
+        changes.push([L, next]);
+      }
+    }
+  }
+  changes.forEach(([L]) => untake(s, (L.box as LabelBox).rect));
+  changes.forEach(([L, text]) => labelLine(s, L, text));
+  return changes.length;
 }
 
 // ---------- Draft mode (0.9.0) ----------
 
+/** Draft's bars before anything is drawn. */
+const freshBar = (tool: DraftTool): DraftState => ({
+  view: null,
+  lines: 0,
+  circles: 0,
+  trims: 0,
+  failed: 0,
+  labels: [],
+  masks: [],
+  tool,
+  finalizing: false,
+  card: null,
+  noted: false,
+  scaleLock: null,
+  convert: null,
+});
+
 /**
- * The Plugins menu's Draft button (showType 1: the host has opened the view). Shows the bar at
+ * The Plugins menu's ToScale button (showType 1: the host has opened the view). Shows the bar at
  * once, then reads the page: its scale, its lines (for snapping and label spots) and the note's
- * pen, and gives the native view what it needs.
+ * pen, and gives the native view what it needs. On a page with no scale note the settings card
+ * opens over it, at the scale last picked (Matt, 2026-12-06).
  */
 export async function openDraft() {
   if (busy) {
@@ -737,14 +343,9 @@ export async function openDraft() {
     return;
   }
   busy = true;
-  if (!getSettings().enabled) {
-    // Its button is hidden while ToScale is off; this covers a host that still shows it.
-    log('draft.off');
-    store.set({mode: 'message', message: "ToScale is off, and Draft with it. Turn it on in ToScale's settings: Active, On.", draft: null, error: null});
-    return;
-  }
-  store.set({mode: 'draft', draft: {view: null, lines: 0, circles: 0, trims: 0, failed: 0, labels: [], masks: [], tool: 'line', finalizing: false}, error: null});
+  store.set({mode: 'draft', draft: freshBar('line')});
   try {
+    await loadSettings(); // read once at boot: this waits only if a tap beats it
     if (!(await ensurePermissions(true))) {
       store.set({mode: 'message', message: NO_PERMISSION, draft: null});
       return;
@@ -773,12 +374,14 @@ export async function openDraft() {
     const found = doors(d.lines);
     const leaves = new Set(found.map(x => x.leaf));
     const segs = lines.map(l => pageSeg(l, d, leaves, pen));
-    draft = {
+    const session: DraftSession = {
       path,
       page,
+      width,
       scaleN,
       unit: s.unit,
-      pinned: !!ps,
+      note: ps ? {scaleN: ps.scaleN, rect: ps.noteRect} : null,
+      pageEmpty: null,
       pen,
       marks: [...d.marks],
       taken: d.texts.map(t => t.rect),
@@ -791,6 +394,7 @@ export async function openDraft() {
       built: null,
       building: null,
     };
+    draft = session;
     const ends = found.flatMap(x => [x.shut.x, x.shut.y]);
     // Each line's ink width, to paint over where Trim cuts it and to draw again where a painted-over
     // label sat on it: 0 for dashes joined up, which aren't one of the page's lines.
@@ -802,11 +406,21 @@ export async function openDraft() {
     const circles = d.circles.flatMap(c => [c.c.x, c.c.y, c.r, Math.max(1, inkPx(c.pen.width))]);
     const view = {unit: s.unit, scaleN, pxPerMm: k, step: draftStep(s.unit, scaleN, k), segs: segsOf(lines), segW, segTrim, ends, circles, inkWidth: Math.max(2, inkPx(pen.width))};
     const bar = store.get().draft;
-    store.set({draft: {view, lines: 0, circles: 0, trims: 0, failed: 0, labels: [], masks: [], tool: bar ? bar.tool : 'line', finalizing: false}});
+    store.set({draft: {...freshBar(bar ? bar.tool : 'line'), view, card: ps ? null : 'start', noted: !!ps, scaleLock: scaleLock(session)}});
+    if (ps) {
+      // Whether a page with a scale note may still change scale (only while it's empty): checked
+      // while drawing goes on.
+      pageIsEmpty(path, page)
+        .then(empty => {
+          session.pageEmpty = empty;
+          showSession(session);
+        })
+        .catch(e => log('draft.empty.throw', errorText(e)));
+    }
     log('draft.open', {
       page,
       scaleN,
-      pinned: !!ps,
+      noted: !!ps,
       unit: s.unit,
       step: view.step,
       lines: d.lines.length,
@@ -883,7 +497,8 @@ type DraftLine = {
 
 /**
  * Draft keeps its labels this far from other text boxes. A lasso catches a box it only touches, even
- * 2 px off (seen on the Nomad), so a later lift of one label (Set length's) would catch its neighbour.
+ * 2 px off (seen on the Nomad), so a later lasso of one label (Convert's, or Done's rewrite of a
+ * trimmed line's) would catch its neighbour.
  */
 const LABEL_GAP_PX = 8;
 
@@ -941,13 +556,17 @@ export function onDraftLine(e: any) {
 }
 
 /**
- * Gives a line its label: where Set would put it, clear of the page's ink and labels and of what
- * Draft has added. A circle's ("Ø3ft") goes by the line across its top.
+ * Gives a line its label, `text` or its length in the session's units: beside its middle, clear of
+ * the page's ink and labels and of what Draft has added. A circle's ("Ø3ft") goes by the line across
+ * its top.
  */
-function labelLine(s: DraftSession, L: DraftLine) {
-  const text = labelText(L.value, s.unit === 'mm' ? 'mm' : 'ftin');
+function labelLine(s: DraftSession, L: DraftLine, text?: string) {
   const c = L.ink.length === 1 ? L.ink[0].circle : undefined;
-  L.label = c ? `Ø${text}` : text;
+  if (text === undefined) {
+    const t = labelText(L.value, s.unit === 'mm' ? 'mm' : 'ftin');
+    text = c ? `Ø${t}` : t;
+  }
+  L.label = text;
   const along: Seg = c ? {start: {x: c.c.x - c.r, y: c.c.y - c.r}, end: {x: c.c.x + c.r, y: c.c.y - c.r}} : {start: L.a, end: L.b};
   const spot = spotFor(along, L.label, clearOf(s.marks, s.taken.map(r => grow(r, LABEL_GAP_PX))), s.marks);
   s.taken.push(spot.box.rect);
@@ -1180,10 +799,10 @@ function keepers(s: DraftSession): Map<number, DraftLine> {
   return out;
 }
 
-/** The bar's counts, and the labels Draft's view draws. */
+/** The bar's counts, the labels Draft's view draws, and whether the card may change the scale. */
 function showSession(s: DraftSession) {
   const bar = store.get().draft;
-  if (bar && store.get().mode === 'draft') {
+  if (bar && store.get().mode === 'draft' && draft === s) {
     const labels: DraftLabel[] = s.drawn.flatMap(L => (L.label && L.box ? [{id: L.id, text: L.label, ...L.box.rect, align: L.box.align}] : []));
     // The old labels of page lines Trim cut, painted over until Done rewrites them.
     const masks: DraftLabel[] = cutPages(s).flatMap(n => {
@@ -1192,7 +811,7 @@ function showSession(s: DraftSession) {
     });
     const trims = s.steps.filter(x => x.removed.length || x.cutPage >= 0).length;
     const circles = s.drawn.filter(L => L.ink.length === 1 && L.ink[0].circle).length;
-    store.set({draft: {...bar, lines: s.drawn.filter(L => L.page < 0).length - circles, circles, trims, failed: s.failed, labels, masks}});
+    store.set({draft: {...bar, lines: s.drawn.filter(L => L.page < 0).length - circles, circles, trims, failed: s.failed, labels, masks, scaleLock: scaleLock(s)}});
   }
 }
 
@@ -1269,7 +888,8 @@ async function moveLine(s: DraftSession, ps: PageSeg, K: DraftLine): Promise<boo
 
 /**
  * At Done: the session into the note. First the page lines Trim cut, while the page is as Draft read
- * it: each moved to its longest piece (moveLine). Then the page's scale note if it has none; each
+ * it: each moved to its longest piece (moveLine). Then the page's scale note, if it has none or the
+ * card changed it; each
  * label (an Undo step each); then every other line as one sticker (sticker.ts: one lasso flash, one
  * Undo step), the one built meanwhile if it is of the session as it ended (after waiting for a build
  * still running), else built now. The sticker goes last: labels inserted straight after it upset the
@@ -1310,8 +930,10 @@ async function writeSession(s: DraftSession) {
       info.moved = keep.size - skip.size;
       info.moveMs = Date.now() - t0;
     }
-    if (!s.pinned) {
-      info.noted = await insertScaleNote(s.scaleN);
+    // The scale note: written on a page that has none, rewritten if the card changed an empty
+    // page's scale (Matt, 2026-12-06: at Done, and only if something was drawn).
+    if (!s.note || s.note.scaleN !== s.scaleN) {
+      info.noted = s.note ? await rewriteScaleNote(s.note.rect, s.scaleN) : await insertScaleNote(s.scaleN);
       if (!info.noted) {
         s.failed++;
       }

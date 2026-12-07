@@ -43,7 +43,8 @@ import kotlin.math.sin
  * number of steps off ([aimOffset]). Ends and corners snap to lines' ends, midpoints and crossings
  * ([snapAt]). It also takes the taps on
  * Draft's toolbar, whose icons React Native draws under it ([toolRects]), and frames the tool in
- * use; and on its Undo button ([undoRect]), which takes the last line or trim back ([undo]).
+ * use; on its Undo button ([undoRect]), which takes the last line or trim back ([undo]); and on its
+ * gear ([gearRect]), which asks JS for the settings card.
  *
  * It is native because a React Native view can't redraw on every pen move fast enough on e-ink,
  * and it turns on the e-ink service's enableFullUiAuto while it is on screen, without which a native
@@ -133,8 +134,23 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
     /** Only the stylus draws; false lets a finger draw too (adb tests). */
     var penOnly = true
 
-    /** Done was tapped: touches are ignored, as lines drawn now wouldn't be written. */
+    /**
+     * The settings card is up, or Done was tapped: touches are ignored, as lines drawn now wouldn't
+     * be written.
+     */
     var locked = false
+
+    /**
+     * The e-ink service's fast mode ([fullUiAuto]) while this view is on screen. JS turns it off
+     * while its settings card is up, so the card refreshes as React Native views always have.
+     */
+    var fastInk = true
+        set(value) {
+            if (field != value) {
+                field = value
+                if (isAttachedToWindow) fullUiAuto(value)
+            }
+        }
 
     /**
      * The toolbar's tool boxes, x0 y0 x1 y1 in turn in screen px, one per tool in [TOOL_NAMES]
@@ -156,6 +172,12 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
             field = value
             invalidate()
         }
+
+    /**
+     * The gear (0.12.0), x0 y0 x1 y1 in screen px. React Native draws it under this view, which takes
+     * its taps and tells JS ([GEAR_EVENT]), which shows the settings card.
+     */
+    var gearRect = IntArray(0)
 
     /**
      * A label of the session, drawn as the note will draw it once Done writes it: [text] in a box
@@ -387,7 +409,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        fullUiAuto(true)
+        if (fastInk) fullUiAuto(true)
     }
 
     override fun onDetachedFromWindow() {
@@ -434,6 +456,10 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                 // A tool box, and Undo, take a pen or a finger.
                 if (undoRect.size == 4 && sx >= undoRect[0] && sy >= undoRect[1] && sx < undoRect[2] && sy < undoRect[3]) {
                     undo()
+                    return true
+                }
+                if (gearRect.size == 4 && sx >= gearRect[0] && sy >= gearRect[1] && sx < gearRect[2] && sy < gearRect[3]) {
+                    emit(GEAR_EVENT, Arguments.createMap())
                     return true
                 }
                 val hit = toolAt(sx, sy)
@@ -1963,6 +1989,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         const val UNDO_EVENT = "ToScaleDraftUndo"
         const val TRIM_EVENT = "ToScaleDraftTrim"
         const val SHAPE_EVENT = "ToScaleDraftShape"
+        const val GEAR_EVENT = "ToScaleDraftGear"
         private const val TAG = "ToScaleDraft"
         private const val MM_PER_IN = 25.4
 

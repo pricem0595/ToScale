@@ -125,6 +125,16 @@ class DraftViewManager : SimpleViewManager<DraftView>() {
         return out
     }
 
+    @ReactProp(name = "gearRect")
+    fun setGearRect(view: DraftView, value: ReadableArray?) {
+        view.gearRect = if (value == null) IntArray(0) else IntArray(value.size()) { value.getInt(it) }
+    }
+
+    @ReactProp(name = "fastInk", defaultBoolean = true)
+    fun setFastInk(view: DraftView, value: Boolean) {
+        view.fastInk = value
+    }
+
     @ReactProp(name = "locked", defaultBoolean = false)
     fun setLocked(view: DraftView, value: Boolean) {
         view.locked = value

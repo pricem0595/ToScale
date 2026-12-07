@@ -2,9 +2,8 @@
 
 A Supernote plugin for drawing to scale. Draft lines, rectangles, polygons, circles and doors with
 their real-world size shown live as you draw, snapping to corners, midpoints, crossings, walls,
-straight angles and whole lengths, then offset and trim them. Fix the lines that should stay put
-and set exact lengths on the rest: lasso a line that meets a fixed line, type its length, and
-ToScale stretches it away from the fixed line and writes the dimension beside it.
+straight angles and whole lengths, then offset and trim them. Tap **Done** and it all goes into the
+note, with dimension labels and the page's scale.
 
 Made for the Supernote Nomad.
 
@@ -16,23 +15,27 @@ Made for the Supernote Nomad.
 
 > [!IMPORTANT]
 > Don't skip step 2. ToScale can't read or change your lines without its permissions. If you
-> skipped it, ToScale asks the first time you use one of its buttons. Choose **Always allow**;
-> "Allow this time only" lasts only until ToScale closes.
+> skipped it, ToScale asks the first time you open it. Choose **Always allow**; "Allow this time
+> only" lasts only until ToScale closes.
 
 For the measuring template (optional, see [The template](#the-template)), copy
 [`assets/template/ToScaleAxes.png`](assets/template/ToScaleAxes.png) into the `MyStyle` folder on
 your Supernote.
 
-## Draft mode
+## Drawing
 
 Draw lines and shapes with their real-world size showing as you go, like a CAD drawing tool.
 
-1. In a note, open the toolbar's **Plugins** menu and tap **Draft**. A bar appears along the
-   bottom of the screen and Draft's own toolbar down the right-hand side; the page stays visible.
-2. Pick a tool in the toolbar (**Line** to start with).
-3. Put the pen down and drag. A dashed outline follows the pen, with its size at the page's scale,
+1. In a note, open the toolbar's **Plugins** menu and tap **ToScale**. A bar appears along the
+   bottom of the screen and ToScale's own toolbar down the right-hand side; the page stays visible.
+2. On a page that has no scale yet, the settings open first: pick the page's scale (see
+   [Page scale](#page-scale)) and tap **Start**.
+3. Pick a tool in the toolbar (**Line** to start with).
+4. Put the pen down and drag. A dashed outline follows the pen, with its size at the page's scale,
    for example `12ft 6in`. Lift the pen to keep it.
-4. Draw as much as you like, then tap **Done**. Everything you drew goes into the note then.
+5. Draw as much as you like, then tap **Done**. Everything you drew goes into the note then.
+
+Outside ToScale, nothing of it runs: the note works as it always does.
 
 ### Tools
 
@@ -48,7 +51,7 @@ Draw lines and shapes with their real-world size showing as you go, like a CAD d
 | **Trim** | Tap a line to take out its part between the lines or circles that cross it, the lines that end on it, and where a door shuts on it. While the pen is down, the part that will go shows dotted. |
 
 **Undo**, below the tools, takes back the last line, shape or trim, with its label. It is grey when
-there is nothing to take back.
+there is nothing to take back. **Settings**, below Undo, opens the [settings](#settings).
 
 ### Snapping
 
@@ -70,10 +73,20 @@ While you drag, ends, corners and centres snap:
   numbers of a step that suits the scale, shown in the bar as "snaps to …" (2 in at 1:150, 1 in at
   1:48, 20 mm at 1:50). Snapping to a point wins over the step.
 
-### Labels, pens and Undo in the note
+### Labels
 
 Tap **Labels on** in the bar to write the size of each new line or shape beside it; the choice is
-remembered. A rectangle is labelled on its top and left sides, a polygon on one side.
+remembered. A rectangle is labelled on its top and left sides, a polygon on one side. Labels read
+`18ft 8in` or `4900mm`, rounded to two decimal places.
+
+A label goes beside the middle of its line: to the left of an upright line, above a flat one. If
+something is already there it tries the other side, then further along the line, then a little
+further out, so labels stay clear of other lines, pen strokes and labels.
+
+You can drag a label somewhere else by hand. As long as it stays close to its line, ToScale still
+knows which line it belongs to.
+
+### Pens and Undo in the note
 
 Lines are drawn in the pen you have selected; dashes and a door's swing are drawn thinner. Only the
 pen's tip draws: a finger or the pen's eraser end doesn't.
@@ -81,91 +94,25 @@ pen's tip draws: a finger or the pen's eraser end doesn't.
 Nothing goes into the note until you tap **Done**, which reads **Finalizing** while ToScale writes.
 The labels go in first, then all the new lines and circles together; the page shows a lasso box
 for a moment while they are placed. In the note, one Undo takes back all the new lines and circles;
-after that, Undo takes back one label at a time, then the page's scale note if Draft wrote it,
+after that, Undo takes back one label at a time, then the page's scale note if ToScale wrote it,
 then the lines Trim shortened.
 
-Trim never deletes a line that was already on the page before you opened Draft: at **Done** it
+Trim never deletes a line that was already on the page before you opened ToScale: at **Done** it
 shortens it to its longest piece and rewrites its label, and draws the other pieces as new lines.
 So such a line can't be trimmed away whole.
 
-## Fixed lines and exact lengths
-
-To give a line an exact length, ToScale needs to know which end stays put. That's the end on a
-**fixed** line.
-
-1. **Fix a line.** Lasso it, open the lasso toolbar's **⋯** menu and tap **Set fixed**. A small
-   anchor (⚓) is written beside it.
-2. **Set the length of a line that meets it.** Lasso a line whose end lies on the fixed line (at
-   its end or anywhere along it), open **⋯** and tap **Set length**.
-3. Type the length and tap **Set**.
-
-The end on the fixed line stays where it is; the other end moves, keeping the line's direction.
-A label such as `12ft 6in` is written beside the line, or its old label is rewritten. To leave
-the line as it is, tap **✕** or anywhere outside the keypad.
-
-The **⋯** menu offers only what fits the line you lassoed:
-
-| The lassoed line | ToScale's buttons |
-| --- | --- |
-| meets no fixed line | **Set fixed** |
-| has an end on a fixed line | **Set length** and **Set fixed** |
-| is fixed | **Unfix** |
-
-So you can work round a room: fix one wall, set the length of the next, fix that one, and so on.
-
-The anchor is what makes a line fixed. **Unfix** removes it, and so does deleting it by hand. If
-you move a fixed line, lasso its anchor with it. A line with both ends on fixed lines can't be set
-(neither end could move): unfix one of them first.
-
-### Typing a length
-
-- **Feet and inches:** type the feet, tap **ft**, then type the inches. `10` **ft** `6.5` gives
-  10 ft 6.5 in. A number without **ft** is inches: `126` is 126 in.
-- **Millimetres:** just type the number. There is no **ft** key in mm.
-- Decimals are fine; fractions aren't. **⌫** deletes the last digit, and right after **ft** it
-  takes the **ft** back off.
-
-### Labels
-
-The label keeps the kind of unit you typed, tidied up:
-
-| You type | Label |
-| --- | --- |
-| `24` | `24in` (inches stay inches, never `2ft`) |
-| `1` **ft** `34` | `3ft 10in` (feet and inches are normalised) |
-| `34` in mm | `34mm` |
-
-Values are rounded to two decimal places.
-
-ToScale puts the label beside the middle of the line: to the left of an upright line, above a
-flat one. If something is already there it tries the other side, then further along the line,
-then a little further out, so labels stay clear of other lines, pen strokes, labels and anchors.
-
-You can drag a label somewhere else by hand. As long as it stays close to its line, ToScale still
-knows which line it belongs to.
-
 ## Page scale
 
-Every page has its own scale: a preset from 1:5 to 1:100, or any custom 1:N. Pick it in the
-settings before you draw (see [Scale for this page](#scale-for-this-page)); new pages start at the
-scale you picked last. The first time ToScale draws or sets a line on a page, it writes the page's
-scale in the bottom bar, for example `SCALE 1:50`, and everything on that page is measured at that
-scale from then on.
+Every page has its own scale: a preset from 1:5 to 1:100, or any custom 1:N. The first time you
+draw on a page with ToScale, **Done** writes the page's scale in the bottom bar, for example
+`SCALE 1:50`, and everything on that page is measured at that scale from then on. If you close
+ToScale without drawing anything, the page is left as it was.
 
 ## Settings
 
-Open a note's toolbar **Plugins** menu and tap **ToScale**. If ToScale doesn't have its
-permissions yet, it asks for them first.
-
-### Active
-
-**On** (the default): ToScale watches the pen, so that after each lasso the **⋯** menu offers
-only the buttons that fit the line.
-
-**Off**: all of ToScale is off. **Draft** leaves the Plugins menu, the **⋯** menu has no ToScale
-buttons, and nothing of ToScale's runs while you write. Use it for sessions where you don't need
-ToScale. Only these settings still open, so you can turn it back on. ToScale stays off, even after
-a restart, until you do.
+Tap **Settings** at the bottom of ToScale's toolbar. On a page with no scale yet they open by
+themselves, with a **Start** button. Closing them any way (**Start**, **Close**, **✕** or a tap
+outside) keeps what they show.
 
 ### Scale for this page
 
@@ -175,20 +122,21 @@ preset, the Custom button shows it.
 
 The scale you pick is also the one new pages start at (1:50 until you pick another).
 
-Until ToScale has drawn or set a line on a page, you can change its scale at any time, even with
-handwriting on it. After that, the scale can be changed only while nothing is drawn on the page:
-once it has a drawing, its scale stays, so every label stays true. For another scale, start a new
-page.
+A page without a scale can take any scale, even with handwriting on it. Once you've drawn
+something, the scale stays (Undo everything to change it again). A page that already has a scale
+keeps it once it has a drawing, so every label stays true; while it's empty, its scale can still
+change, and **Done** rewrites it. For another scale, start a new page.
 
 ### Units
 
-**ft + in** or **mm**: what Draft measures in and what you type on the keypad. Labels you've
-already written keep their units.
+**ft + in** or **mm**: what new lines measure in. You can change them at any time; lines you've
+already drawn keep their labels.
 
 ### Convert labels to
 
-Rewrites every ToScale label on the page as **in**, **ft + in** or **mm**, for example `24in` to
-`2ft` or `609.6mm`. The lines don't change. Undo reverses one label at a time.
+Rewrites every ToScale label on the page, and those of what you've drawn but not yet written, as
+**in**, **ft + in** or **mm**, for example `24in` to `2ft` or `609.6mm`. The lines don't change. In
+the note, Undo reverses one label at a time.
 
 ## The template
 
@@ -207,9 +155,10 @@ create a note or add a page.
 ## Known limitations
 
 - Built and tested on the Nomad only. Lengths are calibrated to the Nomad's screen.
-- Only straight lines can be set or fixed; circles, curves and pen strokes can't.
-- Draft draws straight lines and circles only (a door's swing is dotted), and the page must not be
-  zoomed while you draft.
+- Lengths can't be typed: they are whole steps of the scale, or reach a point they snap to.
+- ToScale draws straight lines and circles only (a door's swing is dotted), and the page must not
+  be zoomed while you draw.
 - Trim cuts lines, not circles or doors, nor dashed lines that were already on the page.
-- Setting a line's length moves only that line: a line that met its moving end no longer does.
-- A page's scale can't change once ToScale has drawn on it.
+- **Convert labels to** skips circle labels (`Ø…`) already in the note; those of circles not yet
+  written are converted.
+- A page's scale can't change once it has a drawing.

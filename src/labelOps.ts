@@ -364,6 +364,16 @@ function sameRect(a: Rect, b: Rect): boolean {
 }
 
 /**
+ * Two label boxes in the same place, to a pixel or two: a text box reads back up to a pixel off
+ * where it was written (seen on the Nomad, 2026-12-06), which made Convert rewrite labels that were
+ * already right, an Undo step each.
+ */
+function sameSpot(a: Rect, b: Rect): boolean {
+  const close = (p: number, q: number) => Math.abs(p - q) <= 2;
+  return close(a.left, b.left) && close(a.top, b.top) && close(a.right, b.right) && close(a.bottom, b.bottom);
+}
+
+/**
  * Convert: rewrite the page's labels in another kind, one at a time, each with its own lasso
  * (modifyLassoText), waiting with page reads until each change shows: a lasso made while the note
  * app is still finishing the last one is dropped (0.4.1). One Undo step per label.
@@ -388,7 +398,7 @@ export async function convertLabels(
     const others = boxes.filter((_, i) => i !== k);
     // A longer label ("609.6mm" for "2ft") can reach another line or label: the first clear spot.
     const box = x.line ? spotFor(x.line, text, clearOf(d.marks, others), d.marks).box : labelBoxFor(x, text, null, x.rect);
-    if (text === x.text && sameRect(box.rect, x.rect)) {
+    if (text === x.text && sameSpot(box.rect, x.rect)) {
       continue;
     }
     if (await rewriteLabel({num: 0, text: x.text, rect: x.rect}, text, box, d.marks)) {

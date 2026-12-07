@@ -1,37 +1,32 @@
 /**
- * ToScale's view: the prompt card with its keypad, the settings card, and a message card. The
- * root is transparent so the note stays visible around the card (P4); a tap outside the card
- * closes it.
+ * ToScale's view: Draft mode (its native surface, toolbar and bar), Draft's settings card with the
+ * Custom scale keypad, and a message card. The root is transparent so the note stays visible around
+ * them (P4); a tap outside a card closes it.
  *
- * E-ink: black on white, no pressed states or animation, and the prompt card never changes size
- * while open (an error replaces the info line), so each tap is a small partial refresh.
+ * E-ink: black on white, no pressed states or animation, and a card never changes size while open
+ * (an error replaces the info line), so each tap is a small partial refresh.
  * @format
  */
-import React, {memo, useEffect, useState, useSyncExternalStore} from 'react';
+import React, {memo, useState, useSyncExternalStore} from 'react';
 import {Image, PixelRatio, Pressable, StyleSheet, Text, View, requireNativeComponent} from 'react-native';
 import {PluginManager} from 'sn-plugin-lib';
-import {distance, formatLength, pxPerMm, pxToLength} from './src/geometry';
 import {DraftTool, stepText} from './src/draft';
 import {
-  cancel,
-  changePageScale,
-  changePageScaleCustom,
   closeDraft,
-  closeSettings,
-  convertPageLabels,
-  dismissMessage,
-  setEnabled,
-  submit,
-  toggleDraftLabels,
+  closeDraftCard,
+  convertDraftLabels,
   cycleDraftSides,
+  dismissMessage,
+  pickDraftScale,
+  setDraftUnit,
+  toggleDraftLabels,
 } from './src/flow';
 import type {LabelKind} from './src/labels';
-import {EMPTY_ENTRY, KEY_BACK, KEY_FT, entryText, pressKey} from './src/keypad';
-import {SCALE_PRESETS, Settings, customScale, scaleText} from './src/settings';
-import {settingsStore, updateSettings} from './src/settingsStore';
+import {EMPTY_ENTRY, KEY_BACK, KEY_FT, pressKey} from './src/keypad';
+import {SCALE_PRESETS, customScale, scaleText} from './src/settings';
+import {settingsStore} from './src/settingsStore';
 import {BAR_TOP, TOOLBAR_LEFT} from './src/pageLayout';
-import {NO_PERMISSION} from './src/permissions';
-import {DraftLabel, DraftView, isSheet, store} from './src/store';
+import {CONVERTING, DraftLabel, DraftState, DraftView, store} from './src/store';
 
 // The prompt card at 75% of 0.6.1's size (Matt, 2026-12-02): keys about 5 mm tall on the Nomad.
 const KEY_W = 72;
@@ -47,6 +42,8 @@ const SETTINGS_W = GRID_W + 2 * PAD + 4;
 /** Stop taps on the card's own padding from reaching the root, where they would close it. */
 const keepTouch = () => true;
 
+const noop = () => {};
+
 type KeyProps = {label: string; onPress: () => void; wide?: boolean; rows?: number; primary?: boolean; small?: boolean};
 
 function Key({label, onPress, wide, rows = 1, primary, small}: KeyProps) {
@@ -61,7 +58,10 @@ function Key({label, onPress, wide, rows = 1, primary, small}: KeyProps) {
   );
 }
 
-/** Digits, '.', ⌫, ft (feet and inches only) and Set, in a calculator layout. */
+/**
+ * Digits, '.', ⌫, ft (feet and inches only) and Set, in a calculator layout. Custom scale uses it
+ * without ft; it's kept whole for typed lengths, which are to come back as a Draft tool.
+ */
 function Keypad({withFt, onKey, onSet}: {withFt: boolean; onKey: (key: string) => void; onSet: () => void}) {
   const digit = (d: string) => <Key key={d} label={d} onPress={() => onKey(d)} />;
   return (
@@ -92,38 +92,6 @@ function CloseButton({onPress}: {onPress: () => void}) {
   );
 }
 
-function PromptCard() {
-  const s = useSyncExternalStore(store.subscribe, store.get);
-  const [entry, setEntry] = useState(EMPTY_ENTRY);
-  useEffect(() => setEntry(EMPTY_ENTRY), [s.promptId]);
-
-  const {unit, scaleN, line} = s;
-  const now = line ? formatLength(pxToLength(distance(line.start, line.end), unit, scaleN, pxPerMm(line.pageWidth)), unit) : '';
-  const text = entryText(entry, unit);
-
-  const press = (key: string) => {
-    if (s.error) {
-      store.set({error: null});
-    }
-    setEntry(e => pressKey(e, key, unit));
-  };
-
-  return (
-    <View style={[styles.card, {width: CARD_W}]} onStartShouldSetResponder={keepTouch}>
-      <View style={styles.header}>
-        <Text style={[styles.display, !text && styles.placeholder]} numberOfLines={1}>
-          {text || 'type a length'}
-        </Text>
-        <CloseButton onPress={cancel} />
-      </View>
-      <Text style={[styles.info, s.error ? styles.error : null]} numberOfLines={1}>
-        {s.error || `now ${now} · ${scaleText(scaleN)}`}
-      </Text>
-      <Keypad withFt={unit === 'ftin'} onKey={press} onSet={() => submit(entry)} />
-    </View>
-  );
-}
-
 type ChipProps = {label: string; on?: boolean; onPress?: () => void; wide?: boolean; disabled?: boolean};
 
 function Chip({label, on, onPress, wide, disabled}: ChipProps) {
@@ -140,11 +108,9 @@ function Chip({label, on, onPress, wide, disabled}: ChipProps) {
   );
 }
 
-const change = (patch: Partial<Settings>) => updateSettings(x => ({...x, ...patch}));
-
 /**
- * The Custom button's keypad: type N for 1:N, for the page. A refusal says why on the info line.
- * ✕ goes back to the settings.
+ * The Custom button's keypad: type N for 1:N, the session's scale. A refusal says why on the info
+ * line. ✕ goes back to the settings.
  */
 function CustomScaleCard({onDone}: {onDone: () => void}) {
   const [entry, setEntry] = useState(EMPTY_ENTRY);
@@ -163,7 +129,7 @@ function CustomScaleCard({onDone}: {onDone: () => void}) {
       setError('Not a scale');
       return;
     }
-    const refused = changePageScaleCustom(n);
+    const refused = pickDraftScale(n);
     if (refused) {
       setError(refused);
     } else {
@@ -186,90 +152,75 @@ function CustomScaleCard({onDone}: {onDone: () => void}) {
   );
 }
 
-function SettingsCard() {
-  const {sheet} = useSyncExternalStore(store.subscribe, store.get);
+const KIND_CHIPS: {kind: LabelKind; label: string}[] = [
+  {kind: 'in', label: 'in'},
+  {kind: 'ftin', label: 'ft + in'},
+  {kind: 'mm', label: 'mm'},
+];
+
+/**
+ * Draft's settings card (0.12.0), over its locked view: the session's scale (the page's, which Done
+ * writes on it), the units, and Convert labels. It opens from the toolbar's gear, and by itself with
+ * a Start button on a page with no scale note, at the scale last picked (Matt, 2026-12-06).
+ */
+function DraftSettingsCard({draft, scaleN}: {draft: DraftState; scaleN: number}) {
   const settings = useSyncExternalStore(settingsStore.subscribe, settingsStore.get);
   const [custom, setCustom] = useState(false);
-
-  // A page ToScale hasn't used yet (no scale note) is at the scale last picked, which new pages
-  // start at too: one scale setting, no separate default (Matt, 2026-12-04). The grid stays the
-  // same size while the page loads.
-  const ready = isSheet(sheet);
-  const used = ready && sheet.scaleN !== null;
-  const page = ready ? sheet.scaleN ?? settings.defaultScaleN : null;
-  // Once ToScale has used the page, its scale changes only while nothing is drawn on it (no
-  // rescaling); until then it always can.
-  const canChange = ready && (!used || sheet.empty === true);
-  const pageCaption =
-    sheet === 'loading'
-      ? 'Reading the page…'
-      : sheet === 'denied'
-        ? NO_PERMISSION
-        : sheet === null
-          ? 'Open a note page to set its scale.'
-          : used && sheet.empty === null
-            ? 'Checking the page…'
-            : canChange
-              ? 'New pages start at this scale too. A page keeps its scale once ToScale draws on it.'
-              : `ToScale has drawn on this page, so it stays at ${scaleText(page ?? settings.defaultScaleN)}. Start a new page for another scale.`;
-
-  const setPage = (n: number) => {
-    if (canChange) {
-      changePageScale(n);
-    }
-  };
-  const convert = (to: LabelKind) => convertPageLabels(to);
-
   if (custom) {
     return <CustomScaleCard onDone={() => setCustom(false)} />;
   }
+  const lock = draft.scaleLock;
+  const working = draft.convert === CONVERTING;
+  const now = scaleText(scaleN);
+  const scaleCaption =
+    lock === 'checking'
+      ? 'Checking the page…'
+      : lock === 'page'
+        ? `This page has a drawing, so it stays at ${now}. Start a new page for another scale.`
+        : lock === 'session'
+          ? `You've drawn at ${now}, so the scale stays. Undo everything to change it.`
+          : draft.noted
+            ? 'The page is empty, so its scale can still change. New pages start at the scale you pick.'
+            : "This page has no scale yet: pick one before you draw. It's written on the page at Done. New pages start at the scale you pick.";
   // The Custom chip shows a scale that isn't a preset (a custom one, or an old preset like 1:20),
-  // black like a chosen preset; tapping it still opens the keypad.
-  const customChip = (n: number | null, onPress: () => void, disabled = false) => {
-    const own = n !== null && !SCALE_PRESETS.includes(n);
-    return <Chip label={own ? scaleText(n) : 'Custom'} on={own} disabled={disabled} onPress={onPress} />;
-  };
-
+  // black like a chosen preset; tapping it still opens the keypad, which says why it can't change.
+  const own = !SCALE_PRESETS.includes(scaleN);
   return (
     <View style={[styles.card, {width: SETTINGS_W}]} onStartShouldSetResponder={keepTouch}>
       <View style={styles.header}>
         <Text style={styles.title}>ToScale</Text>
-        <CloseButton onPress={closeSettings} />
+        <CloseButton onPress={closeDraftCard} />
       </View>
-
-      <View style={styles.settingRow}>
-        <Text style={styles.rowLabel}>Active</Text>
-        <Chip label="On" on={settings.enabled} onPress={() => setEnabled(true)} />
-        <Chip label="Off" on={!settings.enabled} onPress={() => setEnabled(false)} />
-      </View>
-      <Text style={styles.caption}>
-        {settings.enabled
-          ? 'After each lasso, the lasso menu offers only the ToScale buttons that fit the line.'
-          : 'ToScale is off: Draft and the lasso buttons are hidden, and nothing of ToScale runs while you write. Turn it on here.'}
-      </Text>
 
       <Text style={styles.section}>Scale for this page</Text>
       <View style={styles.grid}>
         {SCALE_PRESETS.map(n => (
-          <Chip key={n} label={scaleText(n)} on={page === n} disabled={!canChange && page !== n} onPress={() => setPage(n)} />
+          <Chip key={n} label={scaleText(n)} on={scaleN === n} disabled={working || (!!lock && scaleN !== n)} onPress={() => pickDraftScale(n)} />
         ))}
-        {customChip(page, () => setCustom(true), !canChange)}
+        <Chip label={own ? now : 'Custom'} on={own} disabled={working || (!!lock && !own)} onPress={() => setCustom(true)} />
       </View>
-      <Text style={styles.caption}>{pageCaption}</Text>
+      <Text style={[styles.caption, styles.twoLines]}>{scaleCaption}</Text>
 
       <View style={styles.settingRow}>
         <Text style={styles.rowLabel}>Units</Text>
-        <Chip label="ft + in" on={settings.unit === 'ftin'} onPress={() => change({unit: 'ftin'})} />
-        <Chip label="mm" on={settings.unit === 'mm'} onPress={() => change({unit: 'mm'})} />
+        <Chip label="ft + in" on={settings.unit === 'ftin'} disabled={working} onPress={() => setDraftUnit('ftin')} />
+        <Chip label="mm" on={settings.unit === 'mm'} disabled={working} onPress={() => setDraftUnit('mm')} />
       </View>
+      <Text style={styles.caption}>New lines measure in these. Labels already placed keep theirs.</Text>
 
       <Text style={styles.section}>Convert labels to</Text>
       <View style={styles.row}>
-        <Chip label="in" disabled={!ready} onPress={() => convert('in')} />
-        <Chip label="ft + in" disabled={!ready} onPress={() => convert('ftin')} />
-        <Chip label="mm" disabled={!ready} onPress={() => convert('mm')} />
+        {KIND_CHIPS.map(k => (
+          <Chip key={k.kind} label={k.label} disabled={working} onPress={() => convertDraftLabels(k.kind)} />
+        ))}
       </View>
-      <Text style={styles.caption}>Rewrites ToScale's dimension labels on this page. Undo reverses each label.</Text>
+      <Text style={[styles.caption, styles.twoLines]}>
+        {draft.convert || "Rewrites ToScale's labels on this page, and this session's. In the note, Undo reverses each page label."}
+      </Text>
+
+      <View style={styles.footer}>
+        <Key label={draft.card === 'start' ? 'Start' : 'Close'} small primary wide onPress={working ? noop : closeDraftCard} />
+      </View>
     </View>
   );
 }
@@ -326,23 +277,32 @@ const UNDO_TOP = TOOL_TOP + DRAFT_TOOLS.length * TOOL_STEP + 24;
 const UNDO_RECT = [TOOL_LEFT, UNDO_TOP, TOOL_LEFT + TOOL_W, UNDO_TOP + TOOL_H];
 const UNDO_ICON = require('./assets/tool-undo.png');
 
+/** The gear (0.12.0), under Undo: the settings card. The native view takes its taps too. */
+const GEAR_TOP = UNDO_TOP + TOOL_STEP;
+const GEAR_RECT = [TOOL_LEFT, GEAR_TOP, TOOL_LEFT + TOOL_W, GEAR_TOP + TOOL_H];
+const GEAR_ICON = require('./assets/tool-settings.png');
+
 /**
- * The native view, memoised on its props (the view, made once per session; the session's labels,
- * which it draws until Done writes them, and the old labels it paints over; the Polygon tool's side
- * count; and the lock), so the bar's counts never reach it. Locked once Done is tapped: lines drawn
- * then would not be written.
+ * The native view, memoised on its props (the view, which changes only with the settings card; the
+ * session's labels, which it draws until Done writes them, and the old labels it paints over; the
+ * Polygon tool's side count; the lock; and fast e-ink), so the bar's counts never reach it. Locked
+ * while the settings card is up, and once Done is tapped: lines drawn then would not be written.
+ * The e-ink service's fast mode is off while the card is up, so it refreshes as the card always did.
  */
-const DraftCanvas = memo(function DraftCanvas({v, labels, masks, sides, locked}: {v: DraftView; labels: DraftLabel[]; masks: DraftLabel[]; sides: number; locked: boolean}) {
+const DraftCanvas = memo(function DraftCanvas(p: {v: DraftView; labels: DraftLabel[]; masks: DraftLabel[]; sides: number; locked: boolean; fast: boolean}) {
+  const {v, labels, masks, sides, locked, fast} = p;
   return (
     <NativeDraftView
       style={StyleSheet.absoluteFill}
       locked={locked}
+      fastInk={fast}
       sides={sides}
       circles={v.circles}
       labels={labels}
       masks={masks}
       toolRects={TOOL_RECTS}
       undoRect={UNDO_RECT}
+      gearRect={GEAR_RECT}
       unit={v.unit}
       scaleN={v.scaleN}
       pxPerMm={v.pxPerMm}
@@ -368,14 +328,13 @@ function BarButton({label, onPress, on}: {label: string; onPress: () => void; on
   );
 }
 
-const noop = () => {};
-
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /**
  * Draft's toolbar (0.11.0), over the note toolbar's strip, whose buttons don't reach the note while
- * Draft's view is open: the tools' icons and names, and Undo. It takes no touches: the native view
- * above it takes the taps and frames the tool in use, as the note toolbar frames its own.
+ * Draft's view is open: the tools' icons and names, Undo, and the gear (0.12.0). It takes no
+ * touches: the native view above it takes the taps and frames the tool in use, as the note toolbar
+ * frames its own.
  */
 const DraftToolbar = memo(function DraftToolbar() {
   const r = PixelRatio.get();
@@ -394,14 +353,19 @@ const DraftToolbar = memo(function DraftToolbar() {
         <Image source={UNDO_ICON} style={{width: TOOL_ICON_PX / r, height: TOOL_ICON_PX / r}} />
         <Text style={styles.toolText}>Undo</Text>
       </View>
+      <View style={[styles.tool, {left: (TOOL_LEFT - TOOLBAR_LEFT) / r, top: GEAR_TOP / r, width: TOOL_W / r, height: TOOL_H / r}]}>
+        <Image source={GEAR_ICON} style={{width: TOOL_ICON_PX / r, height: TOOL_ICON_PX / r}} />
+        <Text style={styles.toolText}>Settings</Text>
+      </View>
     </View>
   );
 });
 
 /**
  * Draft mode (0.9.0): the see-through native surface over the page, a bar across the bottom bar's
- * strip, where nobody draws (Done, Labels, and the scale and length step), and a toolbar over the
- * note toolbar's strip (0.11.0).
+ * strip, where nobody draws (Done, Labels, and the scale and length step), a toolbar over the note
+ * toolbar's strip (0.11.0), and the settings card when it's up (0.12.0), centred on the page area
+ * over a backdrop that takes every other touch.
  */
 function DraftSurface() {
   const {draft} = useSyncExternalStore(store.subscribe, store.get);
@@ -421,12 +385,16 @@ function DraftSurface() {
     parts.push(`${draft.failed} not written`);
   }
   const finalizing = !!(draft && draft.finalizing);
+  const card = draft && draft.card && v ? draft : null;
+  const r = PixelRatio.get();
   // The toolbar under the native view, which draws the tool frame over it and takes its taps.
   return (
     <View style={styles.draftRoot}>
       <DraftToolbar />
-      {v && draft ? <DraftCanvas v={v} labels={draft.labels} masks={draft.masks} sides={settings.draftSides} locked={finalizing} /> : null}
-      <View style={[styles.draftBar, {top: BAR_TOP / PixelRatio.get(), height: (SCREEN_H - BAR_TOP) / PixelRatio.get()}]}>
+      {v && draft ? (
+        <DraftCanvas v={v} labels={draft.labels} masks={draft.masks} sides={settings.draftSides} locked={finalizing || !!card} fast={!card} />
+      ) : null}
+      <View style={[styles.draftBar, {top: BAR_TOP / r, height: (SCREEN_H - BAR_TOP) / r}]}>
         <BarButton label={finalizing ? 'Finalizing' : 'Done'} on onPress={closeDraft} />
         <BarButton label={settings.draftLabels ? 'Labels on' : 'Labels off'} onPress={finalizing ? noop : toggleDraftLabels} />
         {draft && draft.tool === 'polygon' ? <BarButton label={`${settings.draftSides} sides`} onPress={finalizing ? noop : cycleDraftSides} /> : null}
@@ -434,6 +402,11 @@ function DraftSurface() {
           {parts.join(' · ')}
         </Text>
       </View>
+      {card && v ? (
+        <Pressable style={[styles.cardLayer, {paddingRight: (SCREEN_W - TOOLBAR_LEFT) / r, paddingBottom: (SCREEN_H - BAR_TOP) / r}]} onPress={closeDraftCard}>
+          <DraftSettingsCard draft={card} scaleN={v.scaleN} />
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -448,23 +421,17 @@ function App(): React.JSX.Element | null {
     // and Back doesn't close plugin views, so a tap anywhere must close it.
     return <Pressable style={styles.root} onPress={() => PluginManager.closePluginView()} />;
   }
-  const onBackdrop = s.mode === 'prompt' ? cancel : s.mode === 'message' ? dismissMessage : closeSettings;
-  const placement =
-    s.mode === 'settings' ? styles.atCenter : s.mode === 'prompt' && s.side === 'top' ? styles.atTop : styles.atBottom;
   return (
-    <Pressable style={[styles.root, placement]} onPress={onBackdrop}>
-      {s.mode === 'prompt' ? <PromptCard /> : null}
-      {s.mode === 'message' ? <MessageCard message={s.message} /> : null}
-      {s.mode === 'settings' ? <SettingsCard /> : null}
+    <Pressable style={[styles.root, styles.atBottom]} onPress={dismissMessage}>
+      <MessageCard message={s.message} />
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   root: {flex: 1, backgroundColor: 'transparent', alignItems: 'center', paddingVertical: 48},
-  atTop: {justifyContent: 'flex-start'},
   atBottom: {justifyContent: 'flex-end'},
-  atCenter: {justifyContent: 'center'},
+  cardLayer: {...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent'},
   card: {backgroundColor: '#ffffff', borderColor: '#000000', borderWidth: 2, padding: PAD},
   header: {flexDirection: 'row', alignItems: 'center', marginHorizontal: GAP},
   display: {flex: 1, fontSize: 28, color: '#000000'},
@@ -482,6 +449,8 @@ const styles = StyleSheet.create({
   title: {flex: 1, fontSize: 30, fontWeight: '700', color: '#000000'},
   section: {fontSize: 22, fontWeight: '700', color: '#000000', marginHorizontal: GAP, marginTop: 16, marginBottom: 2},
   caption: {fontSize: 20, color: '#000000', marginHorizontal: GAP, marginTop: 2},
+  /** Two lines high whatever it says, so the card keeps its size as the text changes. */
+  twoLines: {minHeight: 52},
   grid: {flexDirection: 'row', flexWrap: 'wrap', width: GRID_W},
   settingRow: {flexDirection: 'row', alignItems: 'center', marginTop: 12},
   rowLabel: {flex: 1, fontSize: 22, fontWeight: '700', color: '#000000', marginHorizontal: GAP},

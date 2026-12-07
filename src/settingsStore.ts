@@ -28,11 +28,21 @@ export const settingsStore = {
 };
 
 function summary(s: Settings) {
-  return {unit: s.unit, defaultScaleN: s.defaultScaleN, draftLabels: s.draftLabels, draftSides: s.draftSides, enabled: s.enabled};
+  return {unit: s.unit, defaultScaleN: s.defaultScaleN, draftLabels: s.draftLabels, draftSides: s.draftSides};
 }
 
-/** Resolves once the settings file has been read (or found missing or broken). */
-export async function loadSettings() {
+let reading: Promise<void> | null = null;
+
+/**
+ * Resolves once the settings file has been read (or found missing or broken). It is read once, at
+ * boot; later calls wait for that read.
+ */
+export function loadSettings(): Promise<void> {
+  reading = reading || readSettings();
+  return reading;
+}
+
+async function readSettings() {
   try {
     const dir = await PluginManager.getPluginDirPath();
     if (!dir) {
