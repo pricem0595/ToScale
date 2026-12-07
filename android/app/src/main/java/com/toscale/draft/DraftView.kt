@@ -47,7 +47,11 @@ import kotlin.math.sin
  * between two points that snap reads the distance (and the angle between, or the gap across, the
  * lines it starts and ends on), and a tap reads a line's length or a circle's diameter; it draws
  * nothing ([measureNow]). With [AREA] a tap goes to JS, which labels the shape round it with its
- * area ([applyEdit] makes that an Undo step with nothing drawn). Ends and corners snap to lines' ends, midpoints and crossings
+ * area ([applyEdit] makes that an Undo step with nothing drawn). With [SELECT] (0.14.0) a tap or a
+ * box goes to JS, which keeps the selection and gives back its lines and circles to frame
+ * ([selSegs], [selCircles]); with a command armed in the bar ([command]), a drag from a point to
+ * where it goes, snapped as a line is, carries it out, its ghost following the pen, and JS gives
+ * back the edit ([applyEdit]). Ends and corners snap to lines' ends, midpoints and crossings
  * ([snapAt]). It also takes the taps on
  * Draft's toolbar, whose icons React Native draws under it ([toolRects]), and frames the tool in
  * use; on its Undo button ([undoRect]), which takes the last line or trim back ([undo]); and on its
@@ -201,6 +205,25 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
             invalidate()
         }
 
+    /**
+     * Select's selection (0.14.0), from JS: its lines, x0 y0 x1 y1 in turn, and circles, x y r in
+     * turn, each framed with a dotted outline while Select is the tool, and drawn as the ghost that
+     * follows a command's drag.
+     */
+    var selSegs = DoubleArray(0)
+        set(value) {
+            field = value
+            invalidate()
+        }
+    var selCircles = DoubleArray(0)
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    /** What a drag with Select does, armed in JS's bar: "move", "copy", or "" (a drag boxes). */
+    var command = ""
+
     /** The tool in use, an index into [TOOL_NAMES]: [LINE], [DASHED], [DOOR] or [TRIM]. */
     private var tool = LINE
 
@@ -284,6 +307,13 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         strokeWidth = 2f
         pathEffect = DashPathEffect(floatArrayOf(3f, 9f), 0f)
     }
+    /** Select's frame round what is selected: dotted, black, as e-ink's fast mode shows no grey. */
+    private val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        pathEffect = DashPathEffect(floatArrayOf(6f, 5f), 0f)
+    }
 
     private var active = false
     private var x0 = 0.0
@@ -365,6 +395,13 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
     /** Trim's pen is down, and what it would take out there (or null: no line). */
     private var trimming = false
     private var cut: Cut? = null
+
+    /**
+     * Select's pen is down: a command's drag from [x0] [y0] to [x1] [y1] ([dragging]), or a box from
+     * [downX] [downY] to [penX] [penY] ([boxing]), or a tap if it lifts first.
+     */
+    private var dragging = false
+    private var boxing = false
 
     /** Measure's pen is down: from [x0] [y0] to [x1] [y1], reading [measureText]. */
     private var measuring = false
@@ -470,10 +507,12 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (locked) {
-            if (active || trimming || measuring) {
+            if (active || trimming || measuring || dragging || boxing) {
                 active = false
                 trimming = false
                 measuring = false
+                dragging = false
+                boxing = false
                 cut = null
                 shapeTool = -1
                 invalidate()
@@ -520,6 +559,27 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                     t0 = SystemClock.uptimeMillis()
                     setStart(sx, sy)
                     aimMeasure(sx, sy)
+                    invalidate()
+                    return true
+                }
+                if (tool == SELECT) {
+                    moves = 0
+                    t0 = SystemClock.uptimeMillis()
+                    downX = sx
+                    downY = sy
+                    penX = sx
+                    penY = sy
+                    if (command.isNotEmpty() && (selSegs.isNotEmpty() || selCircles.isNotEmpty())) {
+                        // The command's drag: from a point snapped as a line's start to where it
+                        // goes, snapped as a line's end; the selection's ghost follows.
+                        dragging = true
+                        doorStroke = false
+                        shapeTool = -1
+                        setStart(sx, sy)
+                        aim(sx, sy)
+                    } else {
+                        boxing = true
+                    }
                     invalidate()
                     return true
                 }
@@ -590,6 +650,19 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
+                if (dragging) {
+                    moves++
+                    aim(sx, sy)
+                    invalidate()
+                    return true
+                }
+                if (boxing) {
+                    moves++
+                    penX = sx.coerceIn(0.0, areaRight - 1.0)
+                    penY = sy.coerceIn(0.0, areaBottom - 1.0)
+                    invalidate()
+                    return true
+                }
                 if (measuring) {
                     moves++
                     aimMeasure(sx, sy)
@@ -607,6 +680,25 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                 invalidate()
             }
             MotionEvent.ACTION_UP -> {
+                if (dragging) {
+                    aim(sx, sy)
+                    dragging = false
+                    if (hypot(sx - downX, sy - downY) < MIN_LINE_PX) {
+                        showHint(if (command == "copy") "Drag from a point to where the copy goes" else "Drag from a point to where it goes", sx, sy)
+                    } else if (x1 != x0 || y1 != y0) {
+                        sendSelect(command)
+                    }
+                    invalidate()
+                    return true
+                }
+                if (boxing) {
+                    boxing = false
+                    penX = sx.coerceIn(0.0, areaRight - 1.0)
+                    penY = sy.coerceIn(0.0, areaBottom - 1.0)
+                    sendSelect(if (hypot(sx - downX, sy - downY) < MIN_LINE_PX) "tap" else "box")
+                    invalidate()
+                    return true
+                }
                 if (measuring) {
                     measuring = false
                     if (hypot(sx - downX, sy - downY) < MIN_LINE_PX) measureAt(sx, sy) else {
@@ -657,6 +749,8 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                 active = false
                 trimming = false
                 measuring = false
+                dragging = false
+                boxing = false
                 cut = null
                 shapeTool = -1
                 invalidate()
@@ -719,7 +813,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
      * takes it back too ("ToScaleDraftUndo", {id}). None of it is in the note yet. Not mid-stroke.
      */
     private fun undo() {
-        if (active || trimming || measuring) return
+        if (active || trimming || measuring || dragging || boxing) return
         val a = history.removeLastOrNull() ?: return
         measured = null
         kept.removeAll(a.added)
@@ -2186,6 +2280,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
             if (measuring && endSnapped) drawMark(canvas, if (endMark >= 0) endMark else SNAP_END, bx, by)
             drawLive(canvas, measureText, bx, by)
         }
+        if (tool == SELECT) drawSelection(canvas, ox, oy)
         if (!active) return
         if (shapeTool >= 0) {
             drawShape(canvas, ox, oy)
@@ -2200,6 +2295,99 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         if (startSnapped) drawMark(canvas, if (startMark >= 0) startMark else SNAP_END, ax, ay)
         if (endSnapped) drawMark(canvas, if (endMark >= 0) endMark else SNAP_END, bx, by)
         drawLive(canvas, liveLabel(), bx, by)
+    }
+
+    /**
+     * Select's part: a dotted outline round each selected line and circle ([selSegs], [selCircles]);
+     * while a command's drag is on, the selection's ghost where it would go, the drag with its snap
+     * marks, and how far and which way; while a box is dragged, the box.
+     */
+    private fun drawSelection(canvas: Canvas, ox: Float, oy: Float) {
+        var i = 0
+        while (i + 3 < selSegs.size) {
+            val ax = selSegs[i].toFloat() - ox
+            val ay = selSegs[i + 1].toFloat() - oy
+            val len = hypot(selSegs[i + 2] - selSegs[i], selSegs[i + 3] - selSegs[i + 1]).toFloat()
+            val deg = Math.toDegrees(atan2(selSegs[i + 3] - selSegs[i + 1], selSegs[i + 2] - selSegs[i])).toFloat()
+            canvas.save()
+            canvas.translate(ax, ay)
+            canvas.rotate(deg)
+            canvas.drawRoundRect(-HALO_PX, -HALO_PX, len + HALO_PX, HALO_PX, HALO_PX, HALO_PX, halo)
+            canvas.restore()
+            i += 4
+        }
+        i = 0
+        while (i + 2 < selCircles.size) {
+            val cx = selCircles[i].toFloat() - ox
+            val cy = selCircles[i + 1].toFloat() - oy
+            val r = selCircles[i + 2].toFloat()
+            canvas.drawCircle(cx, cy, r + HALO_PX, halo)
+            if (r > 2 * HALO_PX) canvas.drawCircle(cx, cy, r - HALO_PX, halo)
+            i += 3
+        }
+        if (dragging) {
+            val dx = (x1 - x0).toFloat() - ox
+            val dy = (y1 - y0).toFloat() - oy
+            i = 0
+            while (i + 3 < selSegs.size) {
+                canvas.drawLine(selSegs[i].toFloat() + dx, selSegs[i + 1].toFloat() + dy, selSegs[i + 2].toFloat() + dx, selSegs[i + 3].toFloat() + dy, dash)
+                i += 4
+            }
+            i = 0
+            while (i + 2 < selCircles.size) {
+                canvas.drawCircle(selCircles[i].toFloat() + dx, selCircles[i + 1].toFloat() + dy, selCircles[i + 2].toFloat(), dash)
+                i += 3
+            }
+            val ax = x0.toFloat() - ox
+            val ay = y0.toFloat() - oy
+            val bx = x1.toFloat() - ox
+            val by = y1.toFloat() - oy
+            canvas.drawLine(ax, ay, bx, by, guide)
+            if (startSnapped) drawMark(canvas, if (startMark >= 0) startMark else SNAP_END, ax, ay)
+            if (endSnapped) drawMark(canvas, if (endMark >= 0) endMark else SNAP_END, bx, by)
+            drawLive(canvas, liveLabel(), bx, by)
+        }
+        if (boxing && hypot(penX - downX, penY - downY) >= MIN_LINE_PX) {
+            canvas.drawRect(
+                minOf(downX, penX).toFloat() - ox, minOf(downY, penY).toFloat() - oy,
+                maxOf(downX, penX).toFloat() - ox, maxOf(downY, penY).toFloat() - oy, guide,
+            )
+        }
+    }
+
+    /**
+     * Tells JS what Select did ("ToScaleDraftSelect"): a "tap" at the pen's down point, a "box"
+     * dragged (left top right bottom), or a command's drag ("move" or "copy", x0 y0 x1 y1, snapped).
+     */
+    private fun sendSelect(kind: String) {
+        val map = Arguments.createMap()
+        map.putString("kind", kind)
+        when (kind) {
+            "tap" -> {
+                map.putDouble("x", downX)
+                map.putDouble("y", downY)
+            }
+            "box" -> {
+                map.putDouble("left", minOf(downX, penX))
+                map.putDouble("top", minOf(downY, penY))
+                map.putDouble("right", maxOf(downX, penX))
+                map.putDouble("bottom", maxOf(downY, penY))
+            }
+            else -> {
+                map.putDouble("x0", x0)
+                map.putDouble("y0", y0)
+                map.putDouble("x1", x1)
+                map.putDouble("y1", y1)
+                map.putDouble("value", value)
+                map.putBoolean("startSnapped", startSnapped)
+                map.putBoolean("endSnapped", endSnapped)
+                map.putBoolean("angleSnapped", angleSnapped)
+                map.putBoolean("lengthSnapped", lengthSnapped)
+            }
+        }
+        map.putInt("moves", moves)
+        map.putDouble("ms", (SystemClock.uptimeMillis() - t0).toDouble())
+        emit(SELECT_EVENT, map)
     }
 
     /** The label ToScale will write, plus the angle when it isn't a multiple of 45°. */
@@ -2272,13 +2460,14 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         const val DIM_EVENT = "ToScaleDraftDim"
         const val MEASURE_EVENT = "ToScaleDraftMeasure"
         const val AREA_EVENT = "ToScaleDraftArea"
+        const val SELECT_EVENT = "ToScaleDraftSelect"
         private const val TAG = "ToScaleDraft"
         private const val MM_PER_IN = 25.4
 
         /**
          * The toolbar's tools ([tool]), top down: solid lines, dashed ones (overhangs), rectangles,
-         * regular polygons, circles, doors (entryways), Offset, Trim, Dim, Measure and Area. Their
-         * names are draft.ts's DraftTool.
+         * regular polygons, circles, doors (entryways), Offset, Trim, Dim, Measure, Area and Select.
+         * Their names are draft.ts's DraftTool.
          */
         const val LINE = 0
         const val DASHED = 1
@@ -2291,7 +2480,11 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         const val DIM = 8
         const val MEASURE = 9
         const val AREA = 10
-        val TOOL_NAMES = arrayOf("line", "dashed", "rect", "polygon", "circle", "door", "offset", "trim", "dim", "measure", "area")
+        const val SELECT = 11
+        val TOOL_NAMES = arrayOf("line", "dashed", "rect", "polygon", "circle", "door", "offset", "trim", "dim", "measure", "area", "select")
+
+        /** How far out from a selected line or circle Select's dotted frame runs, in px. */
+        private const val HALO_PX = 9f
 
         /** Measure: a point this near a line is on it; lines this near parallel (degrees) get a gap. */
         private const val ON_LINE_PX = 1.5

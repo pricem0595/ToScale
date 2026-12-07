@@ -53,8 +53,9 @@ Outside ToScale, nothing of it runs: the note works as it always does.
 | **Dim** | Tap a label to give what it measures an exact size: see [Dim](#dim). |
 | **Measure** | Drag between two points to read the distance; tap a line or circle to read its length or diameter. It draws nothing: see [Measure](#measure). |
 | **Area** | Tap inside a closed shape to label it with its area, for example `132.5 sq ft` or `12.27 m²`: see [Area](#area). |
+| **Select** | Tap lines and circles, or drag a box round them, then **Move**, **Copy** or **Delete** them: see [Select](#select). |
 
-**Undo**, below the tools, takes back the last line, shape, trim, Dim or area, with its label. It is grey when
+**Undo**, below the tools, takes back the last line, shape, trim, Dim, area, move, copy or delete, with its label. It is grey when
 there is nothing to take back. **Settings**, below Undo, opens the [settings](#settings).
 
 ### Dim
@@ -120,6 +121,29 @@ millimetres below 0.1 m² (`765 mm²`), as at 1:1.
 
 Each area is one step for **Undo**, and goes into the note at **Done** like a label.
 
+### Select
+
+With **Select**, pick what to change, both what you've drawn and what's already in the note:
+
+- **Tap** a line, circle or door to take it; tap it again to let it go. Tapping a label takes its
+  line. A rectangle's or polygon's sides are separate lines.
+- **Drag a box**: everything wholly inside it is taken too.
+- **Tap empty paper** to let everything go. Picking another tool does too.
+
+What's taken has a dotted outline, and the bar shows **Move**, **Copy** and **Delete**:
+
+- **Move**: tap it, then drag from a point to where it should go. The start and end snap as a
+  line's do (to corners, midpoints, crossings, onto lines, whole lengths and straight angles), and
+  a dashed copy follows the pen with how far it moves. Labels, a circle's leader, and the area
+  labels of shapes made of what's taken move with it. What's taken stays taken, ready to move again.
+- **Copy**: as Move, but the original stays. Each drag makes another copy, until you tap **Copy**
+  again. With **Labels on**, each copy is labelled as its original is, and area labels are copied
+  with their shapes.
+- **Delete**: takes out the lines and circles you've drawn in this session.
+
+Each is one step for **Undo**. Lines and circles already in the note move in the note at **Done**,
+as Dim's do; copies go in as new lines.
+
 ### Snapping
 
 While you drag, ends, corners and centres snap:
@@ -170,7 +194,9 @@ then the lines and circles Trim or Dim changed.
 
 Trim never deletes a line that was already on the page before you opened ToScale: at **Done** it
 shortens it to its longest piece and rewrites its label, and draws the other pieces as new lines.
-So such a line can't be trimmed away whole.
+So such a line can't be trimmed away whole. Lines moved with **Select** are moved the same way, one
+at a time (about a second each), so moving a large drawing that's already in the note makes
+**Done** slower.
 
 ## Page scale
 
@@ -237,6 +263,9 @@ create a note or add a page.
 - ToScale draws straight lines and circles only (a door's swing is dotted), and the page must not
   be zoomed while you draw.
 - Trim cuts lines, not circles or doors, nor dashed lines that were already on the page.
+- **Select** can't delete anything that's already in the note (use the note's eraser), nor move
+  dashed lines or doors that are (it can copy them). A circle's label already in the note stays
+  where it is at **Done** even if something new is drawn through it.
 - Labels show two decimal places, so after **Done** a converted label converts back from what it
   reads: `1in` in mm is `25.4mm`, even if the line was drawn 25.5 mm long. Within one Draft
   session, converting back is exact.

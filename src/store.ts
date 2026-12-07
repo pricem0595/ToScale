@@ -50,6 +50,17 @@ export type DimCard = {current: string; unit: Unit; what: 'line' | 'door' | 'pol
  */
 export type ScaleLock = 'session' | 'page' | 'checking' | null;
 
+/** What a drag with Select does to the selection (0.14.0): it moves, or a copy goes there. */
+export type SelectCommand = 'move' | 'copy';
+
+/**
+ * Select's selection, for the bar and Draft's view: how many things, their lines (x0, y0, x1, y1 in
+ * turn) and circles (x, y, r) to frame, and the command the next drag carries out, or null.
+ */
+export type Selection = {count: number; segs: number[]; circles: number[]; command: SelectCommand | null};
+
+export const NO_SELECTION: Selection = {count: 0, segs: [], circles: [], command: null};
+
 /** What the card's Convert line says while it runs. */
 export const CONVERTING = 'Converting…';
 
@@ -68,6 +79,8 @@ export type DraftState = {
   dims: number;
   /** Area labels added this session. */
   areas: number;
+  /** Select's moves. */
+  moves: number;
   failed: number;
   labels: DraftLabel[];
   masks: DraftLabel[];
@@ -82,6 +95,8 @@ export type DraftState = {
   scaleLock: ScaleLock;
   /** The card's Convert line: CONVERTING while it runs, then what it did; null before. */
   convert: string | null;
+  /** Select's selection. */
+  sel: Selection;
 };
 
 export type Mode = 'idle' | 'message' | 'draft';

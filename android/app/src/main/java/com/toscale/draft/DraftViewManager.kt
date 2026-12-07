@@ -126,6 +126,23 @@ class DraftViewManager : SimpleViewManager<DraftView>() {
         return out
     }
 
+    /** Select's selection: its lines, x0 y0 x1 y1 in turn, and circles, x y r in turn (0.14.0). */
+    @ReactProp(name = "selSegs")
+    fun setSelSegs(view: DraftView, value: ReadableArray?) {
+        view.selSegs = if (value == null) DoubleArray(0) else DoubleArray(value.size()) { value.getDouble(it) }
+    }
+
+    @ReactProp(name = "selCircles")
+    fun setSelCircles(view: DraftView, value: ReadableArray?) {
+        view.selCircles = if (value == null) DoubleArray(0) else DoubleArray(value.size()) { value.getDouble(it) }
+    }
+
+    /** What a drag with Select does: "move", "copy", or "". */
+    @ReactProp(name = "command")
+    fun setCommand(view: DraftView, value: String?) {
+        view.command = value ?: ""
+    }
+
     @ReactProp(name = "gearRect")
     fun setGearRect(view: DraftView, value: ReadableArray?) {
         view.gearRect = if (value == null) IntArray(0) else IntArray(value.size()) { value.getInt(it) }

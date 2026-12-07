@@ -13,6 +13,7 @@ import {
   onDraftMeasure,
   onDraftLine,
   onDraftTrim,
+  onDraftSelect,
   onDraftShape,
   onDraftUndo,
   onLife,
@@ -75,6 +76,8 @@ DeviceEventEmitter.addListener('ToScaleDraftShape', e => onDraftShape(e));
 DeviceEventEmitter.addListener('ToScaleDraftTool', e => setDraftTool(toolNamed(e && e.tool)));
 // Its gear: the settings card.
 DeviceEventEmitter.addListener('ToScaleDraftGear', () => openDraftCard());
+// Select's taps, boxes, and drags that move or copy the selection (0.14.0).
+DeviceEventEmitter.addListener('ToScaleDraftSelect', e => onDraftSelect(e));
 // A tap with Dim: the keypad for the label there.
 DeviceEventEmitter.addListener('ToScaleDraftDim', e => onDraftDim(e));
 // What Measure read: it shows it already; this logs it.

@@ -16,10 +16,12 @@ import {
   closeDraftCard,
   convertDraftLabels,
   cycleDraftSides,
+  deleteSelection,
   dismissMessage,
   pickDraftScale,
   setDimLength,
   setDraftUnit,
+  setSelectCommand,
   toggleDraftLabels,
 } from './src/flow';
 import type {LabelKind} from './src/labels';
@@ -27,7 +29,7 @@ import {EMPTY_ENTRY, KEY_BACK, KEY_FT, entryText, pressKey} from './src/keypad';
 import {SCALE_PRESETS, customScale, scaleText} from './src/settings';
 import {settingsStore} from './src/settingsStore';
 import {BAR_TOP, TOOLBAR_LEFT} from './src/pageLayout';
-import {CONVERTING, DimCard, DraftLabel, DraftState, DraftView, store} from './src/store';
+import {CONVERTING, DimCard, DraftLabel, DraftState, DraftView, Selection, store} from './src/store';
 
 // The prompt card at 75% of 0.6.1's size (Matt, 2026-12-02): keys about 5 mm tall on the Nomad.
 const KEY_W = 72;
@@ -299,6 +301,7 @@ const DRAFT_TOOLS: {tool: DraftTool; label: string; icon: number}[] = [
   {tool: 'dim', label: 'Dim', icon: require('./assets/tool-dim.png')},
   {tool: 'measure', label: 'Measure', icon: require('./assets/tool-measure.png')},
   {tool: 'area', label: 'Area', icon: require('./assets/tool-area.png')},
+  {tool: 'select', label: 'Select', icon: require('./assets/tool-select.png')},
 ];
 const TOOL_ICON_PX = 54;
 /**
@@ -332,16 +335,20 @@ const GEAR_ICON = require('./assets/tool-settings.png');
 /**
  * The native view, memoised on its props (the view, which changes only with the settings card; the
  * session's labels, which it draws until Done writes them, and the old labels it paints over; the
- * Polygon tool's side count; the lock; and fast e-ink), so the bar's counts never reach it. Locked
- * while the settings card is up, and once Done is tapped: lines drawn then would not be written.
- * The e-ink service's fast mode is off while the card is up, so it refreshes as the card always did.
+ * Polygon tool's side count; Select's selection, which it frames, and the command a drag carries
+ * out; the lock; and fast e-ink), so the bar's counts never reach it. Locked while the settings card
+ * is up, and once Done is tapped: lines drawn then would not be written. The e-ink service's fast
+ * mode is off while the card is up, so it refreshes as the card always did.
  */
-const DraftCanvas = memo(function DraftCanvas(p: {v: DraftView; labels: DraftLabel[]; masks: DraftLabel[]; sides: number; locked: boolean; fast: boolean}) {
-  const {v, labels, masks, sides, locked, fast} = p;
+const DraftCanvas = memo(function DraftCanvas(p: {v: DraftView; labels: DraftLabel[]; masks: DraftLabel[]; sides: number; sel: Selection; locked: boolean; fast: boolean}) {
+  const {v, labels, masks, sides, sel, locked, fast} = p;
   return (
     <NativeDraftView
       style={StyleSheet.absoluteFill}
       locked={locked}
+      selSegs={sel.segs}
+      selCircles={sel.circles}
+      command={sel.command || ''}
       fastInk={fast}
       sides={sides}
       circles={v.circles}
@@ -376,6 +383,20 @@ function BarButton({label, onPress, on}: {label: string; onPress: () => void; on
 }
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+/** What the bar says while Select is the tool (0.14.0), in place of the counts. */
+function selectText(sel: Selection): string {
+  if (!sel.count) {
+    return 'Tap lines or circles, or drag a box round them';
+  }
+  if (sel.command === 'move') {
+    return 'Drag to move';
+  }
+  if (sel.command === 'copy') {
+    return 'Drag to copy';
+  }
+  return `${sel.count} selected`;
+}
 
 /**
  * Draft's toolbar (0.11.0), over the note toolbar's strip, whose buttons don't reach the note while
@@ -431,6 +452,9 @@ function DraftSurface() {
   if (draft && draft.dims) {
     parts.push(`${draft.dims} resized`);
   }
+  if (draft && draft.moves) {
+    parts.push(`${draft.moves} moved`);
+  }
   if (draft && draft.areas) {
     parts.push(plural(draft.areas, 'area'));
   }
@@ -439,20 +463,29 @@ function DraftSurface() {
   }
   const finalizing = !!(draft && draft.finalizing);
   const card = draft && draft.card && v ? draft : null;
+  // Select's commands, in the bar while something is selected (0.14.0).
+  const sel = draft && draft.tool === 'select' ? draft.sel : null;
   const r = PixelRatio.get();
   // The toolbar under the native view, which draws the tool frame over it and takes its taps.
   return (
     <View style={styles.draftRoot}>
       <DraftToolbar />
       {v && draft ? (
-        <DraftCanvas v={v} labels={draft.labels} masks={draft.masks} sides={settings.draftSides} locked={finalizing || !!card} fast={!card} />
+        <DraftCanvas v={v} labels={draft.labels} masks={draft.masks} sides={settings.draftSides} sel={draft.sel} locked={finalizing || !!card} fast={!card} />
       ) : null}
       <View style={[styles.draftBar, {top: BAR_TOP / r, height: (SCREEN_H - BAR_TOP) / r}]}>
         <BarButton label={finalizing ? 'Finalizing' : 'Done'} on onPress={closeDraft} />
         <BarButton label={settings.draftLabels ? 'Labels on' : 'Labels off'} onPress={finalizing ? noop : toggleDraftLabels} />
         {draft && draft.tool === 'polygon' ? <BarButton label={`${settings.draftSides} sides`} onPress={finalizing ? noop : cycleDraftSides} /> : null}
+        {sel && sel.count ? (
+          <>
+            <BarButton label="Move" on={sel.command === 'move'} onPress={finalizing ? noop : () => setSelectCommand('move')} />
+            <BarButton label="Copy" on={sel.command === 'copy'} onPress={finalizing ? noop : () => setSelectCommand('copy')} />
+            <BarButton label="Delete" onPress={finalizing ? noop : deleteSelection} />
+          </>
+        ) : null}
         <Text style={styles.barInfo} numberOfLines={1}>
-          {parts.join(' · ')}
+          {sel && v ? selectText(sel) : parts.join(' · ')}
         </Text>
       </View>
       {card && v && card.card === 'dim' && card.dim ? (
