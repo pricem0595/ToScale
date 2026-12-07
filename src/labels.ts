@@ -95,6 +95,26 @@ export function convertLabel(text: string | null | undefined, to: LabelKind): st
   return labelText(to === 'mm' ? p.mm : p.mm / MM_PER_IN, to);
 }
 
+/** A label as Convert wrote it, and the exact length in mm it stands for: its text is rounded. */
+export type ExactLabel = {text: string; mm: number};
+
+/**
+ * A label in another kind (Convert), a circle's keeping its "Ø", and the exact length it stands
+ * for: `known`'s while the label still reads as Convert wrote it, so converting back gives the
+ * label it was (25.5mm → 1in → 25.5mm); else its text's. Null if the text isn't a label.
+ */
+export function convertExact(text: string | null | undefined, to: LabelKind, known?: ExactLabel | null): {text: string; mm: number} | null {
+  const t = (text || '').trim();
+  const circle = t.startsWith('Ø');
+  const p = parseLabel(circle ? t.slice(1) : t);
+  if (!p) {
+    return null;
+  }
+  const mm = known && known.text === t ? known.mm : p.mm;
+  const out = labelText(to === 'mm' ? mm : mm / MM_PER_IN, to);
+  return {text: circle ? `Ø${out}` : out, mm};
+}
+
 /**
  * The label box's width for its text at LABEL_FONT, generous so the text never wraps. Character
  * widths are the Nomad's sans font at 30 (the scale note "SCALE 1:48" is 152 px of ink).

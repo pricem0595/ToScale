@@ -422,16 +422,23 @@ export function tidyArea(ring: Point[], stepPx: number): number {
 
 /**
  * An area's label, in units that suit its size: square metres to two places ("12.27 m²"), or below
- * 0.1 m² whole square millimetres ("765 mm²": at 1:1 a whole page is under 0.02 m²); square feet to
- * one place ("132.5 sq ft"), or below 1 sq ft square inches to one place ("18.5 sq in"). `px2` is in
- * page px², drawn at 1:`scaleN` with `pxPerMm` page px to a mm.
+ * 0.1 m² whole square millimetres ("765 mm²": at 1:1 a whole page is under 0.02 m²), to one place
+ * below 10 and two below 1; square feet to one place ("132.5 sq ft"), or below 1 sq ft square inches
+ * to one place ("18.5 sq in"), two below 1 ("0.04 sq in", not "0 sq in"). `px2` is in page px²,
+ * drawn at 1:`scaleN` with `pxPerMm` page px to a mm.
  */
 export function areaText(px2: number, metric: boolean, scaleN: number, pxPerMm: number): string {
   const mm2 = (px2 / (pxPerMm * pxPerMm)) * scaleN * scaleN;
   const round = (v: number, places: number) => Math.round(v * 10 ** places) / 10 ** places;
   if (metric) {
-    return mm2 >= 1e5 ? `${round(mm2 / 1e6, 2)} m²` : `${round(mm2, mm2 < 10 ? 1 : 0)} mm²`;
+    return mm2 >= 1e5 ? `${round(mm2 / 1e6, 2)} m²` : `${round(mm2, mm2 < 1 ? 2 : mm2 < 10 ? 1 : 0)} mm²`;
   }
   const in2 = mm2 / (25.4 * 25.4);
-  return in2 >= 144 ? `${round(in2 / 144, 1)} sq ft` : `${round(in2, 1)} sq in`;
+  return in2 >= 144 ? `${round(in2 / 144, 1)} sq ft` : `${round(in2, in2 < 1 ? 2 : 1)} sq in`;
+}
+
+/** The units of an area label (areaText's): metric for m² and mm², else imperial. Null if it isn't one. */
+export function areaKind(text: string | null | undefined): 'metric' | 'imperial' | null {
+  const m = /^\d+(?:\.\d+)? (m²|mm²|sq ft|sq in)$/.exec((text || '').trim());
+  return m ? (m[1].endsWith('²') ? 'metric' : 'imperial') : null;
 }

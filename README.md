@@ -104,8 +104,8 @@ Tap inside a closed shape with **Area**: a label with its area goes inside it, a
 there's room there, else wherever in the shape there's most room. A shape too small for its label
 gets it just outside, below or above it. It reads square feet to one decimal place
 (`132.5 sq ft`), or square metres to two (`12.27 m²`) when the page is in mm. Smaller areas read
-square inches below 1 sq ft (`18.5 sq in`), and whole square millimetres below 0.1 m² (`765 mm²`),
-as at 1:1.
+square inches below 1 sq ft (`18.5 sq in`, or `0.04 sq in` below 1), and whole square
+millimetres below 0.1 m² (`765 mm²`), as at 1:1.
 
 - A shape is closed by any lines that meet or cross, so a room drawn as separate walls counts, and
   a wall that sticks into it (or a door's leaf) doesn't change its area.
@@ -114,8 +114,9 @@ as at 1:1.
 - A circle counts as a shape too.
 - A shape whose sides are all flat or upright has its sides tidied as their labels are, so a
   30 × 25.5 mm rectangle reads 765 mm². A regular polygon's area comes from its side.
-- If **Dim** changes a shape that has an area label from this session, the label changes with it,
-  and **Undo** puts both back.
+- An area label follows its shape: if a **Dim**, a line you draw or a **Trim** changes the shape,
+  the label changes with it, and **Undo** puts both back. That goes for area labels already in the
+  note too: Draft finds each one's shape when it opens, and **Done** rewrites any that changed.
 
 Each area is one step for **Undo**, and goes into the note at **Done** like a label.
 
@@ -149,6 +150,9 @@ with the label at its end. Labels read `18ft 8in` or `4900mm`, rounded to two de
 A label goes beside the middle of its line: to the left of an upright line, above a flat one. If
 something is already there it tries the other side, then further along the line, then a little
 further out, so labels stay clear of other lines, pen strokes and labels.
+
+If you draw a line through a label later, the label moves clear of it, keeping its side if it
+can, and **Undo** puts it back. A label already in the note moves at **Done**.
 
 You can drag a label somewhere else by hand. As long as it stays close to its line, ToScale still
 knows which line it belongs to.
@@ -202,8 +206,12 @@ already drawn keep their labels.
 ### Convert labels to
 
 Rewrites every ToScale label on the page, and those of what you've drawn but not yet written, as
-**in**, **ft + in** or **mm**, for example `24in` to `2ft` or `609.6mm`. The lines don't change. In
-the note, Undo reverses one label at a time.
+**in**, **ft + in** or **mm**, for example `24in` to `2ft` or `609.6mm`. Circles' labels (`Ø…`)
+convert too, and so do area labels (`12.27 m²` to `132.1 sq ft`). The lines don't change. In the
+note, Undo reverses one label at a time.
+
+Converting back in the same Draft session gives the labels you started with: `25.5mm` reads `1in`
+in inches, and `25.5mm` again in mm, not `25.4mm`.
 
 ## The template
 
@@ -229,8 +237,9 @@ create a note or add a page.
 - ToScale draws straight lines and circles only (a door's swing is dotted), and the page must not
   be zoomed while you draw.
 - Trim cuts lines, not circles or doors, nor dashed lines that were already on the page.
-- **Convert labels to** skips circle labels (`Ø…`) and areas already in the note; those not yet
-  written are converted.
-- Area finds shapes made of straight lines and circles. A wall drawn dashed doesn't close a shape,
-  and an area label already in the note doesn't change when its shape does.
+- Labels show two decimal places, so after **Done** a converted label converts back from what it
+  reads: `1in` in mm is `25.4mm`, even if the line was drawn 25.5 mm long. Within one Draft
+  session, converting back is exact.
+- Area finds shapes made of straight lines and circles. A wall drawn dashed doesn't close a shape.
+  An area label already in the note is followed only if its shape still has the area it reads.
 - A page's scale can't change once it has a drawing.

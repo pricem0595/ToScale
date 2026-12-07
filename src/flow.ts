@@ -9,14 +9,14 @@ import {NativeModules} from 'react-native';
 import {PluginCommAPI, PluginFileAPI, PluginManager} from 'sn-plugin-lib';
 import {CircleChange, DimEdit, DimLine, DimWorld, LineChange, editCollapses, editFits, regularPolygon, resizeCircle, resizeLine, resizePolygon, segDistance} from './dim';
 import {DASH_INK_PX, DraftTool, Pen, arcDots, dashLayout, dashPen, dashSegs, doors, draftStep, dropDots, joinDashes, leafPen, notePen, segsOf, toolNamed} from './draft';
-import {PageText, Seg, clearOf, findSeg, inkPx, spotFor} from './drawing';
+import {PageText, Seg, clearOf, findSeg, inkHits, inkPx, spotFor} from './drawing';
 import {Point, Unit, distance, fromMm, lengthToPx, pxPerMm, pxToLength, toMm} from './geometry';
 import {Entry, entryValue} from './keypad';
 import {PageLine, circlesNear, findLine, selectCircle, selectLine, setCircle, setLinePoints} from './lineOps';
 import {errorText, log} from './log';
-import {PageCircle, PageDrawing, convertLabels, insertLabel, readDrawing, rewriteLabel} from './labelOps';
-import {LABEL_H, LabelBox, LabelKind, LabelSide, convertLabel, entryKind, labelText, labelWidth, leaderSpots, parseLabel, placeLabelClear, refitLabel} from './labels';
-import {AreaCircle, AreaSeg, AreaShape, areaText, insideRing, labelPoints, shapeAt, tidyArea} from './area';
+import {KnownLabel, PageCircle, PageDrawing, convertLabels, insertLabel, readDrawing, rewriteLabel, sameSpot} from './labelOps';
+import {ExactLabel, LABEL_H, LabelBox, LabelKind, LabelSide, convertExact, entryKind, labelText, labelWidth, leaderSpots, parseLabel, placeLabelClear, refitLabel} from './labels';
+import {AreaCircle, AreaSeg, AreaShape, areaKind, areaText, insideRing, labelPoints, shapeAt, tidyArea} from './area';
 import {BAR_TOP, TOOLBAR_LEFT} from './pageLayout';
 import type {Rect} from './pageLayout';
 import {insertScaleNote, pageIsEmpty, readPageScale, rewriteScaleNote} from './pageScale';
@@ -87,6 +87,8 @@ type DraftSession = {
   nextId: number;
   /** The session's steps, oldest first, as DraftView has them: Draft's Undo takes back the last. */
   steps: DraftStep[];
+  /** The page's labels as Convert last left them, with the exact lengths they stand for. */
+  known: KnownLabel[];
   /** Lines, labels or the scale note that Done couldn't write. */
   failed: number;
   /** Counts changes to `drawn`: lines drawn, trims, and undos. */
@@ -257,7 +259,8 @@ export async function convertDraftLabels(to: LabelKind) {
     if (s.building) {
       await s.building; // no page edits while a sticker is built
     }
-    const r = await convertLabels(s.path, s.page, s.width, to);
+    const r = await convertLabels(s.path, s.page, s.width, to, s.known);
+    s.known = r.known;
     await rereadTexts(s);
     const mine = convertSessionLabels(s, to);
     const n = r.changed + mine;
@@ -305,6 +308,18 @@ async function rereadTexts(s: DraftSession) {
   s.circleLabels = found.labels;
   s.circleLeaders = found.leaders;
   const cut = new Set<PageText | null>([...cutPages(s).map(n => s.segs[n] && (s.segs[n] as PageSeg).label), ...cutCircles(s).map(n => s.circleLabels[n])]);
+  // An area label from the note is the session's to place: its box is taken through the session's line.
+  for (const L of s.drawn) {
+    const was = L.area && L.area.page;
+    const now = was ? d.texts.find(t => t.text === was.text && sameSpot(t.rect, was.rect)) : undefined;
+    if (L.area && was && now) {
+      if (asOnPage(L) && L.box) {
+        L.box = {...L.box, rect: now.rect};
+      }
+      L.area = {...L.area, page: now};
+      cut.add(now);
+    }
+  }
   const page = d.texts.filter(t => !cut.has(t)).map(t => t.rect);
   const mine = s.drawn.flatMap(L => (L.box ? [L.box.rect] : []));
   s.taken = [...page, ...mine];
@@ -312,10 +327,11 @@ async function rereadTexts(s: DraftSession) {
 
 /**
  * The session's labels in `to`, each changed one placed again for its new text. A circle's keeps
- * its "Ø". Returns how many changed.
+ * its "Ø". One Convert wrote converts from the exact length it stands for, so converting back
+ * gives the label it was. Returns how many changed.
  */
 function convertSessionLabels(s: DraftSession, to: LabelKind): number {
-  const changes: [DraftLine, string][] = [];
+  const changes: [DraftLine, ExactLabel][] = [];
   let areas = 0;
   for (const L of s.drawn) {
     if (L.area && L.label && L.box) {
@@ -331,16 +347,17 @@ function convertSessionLabels(s: DraftSession, to: LabelKind): number {
       continue;
     }
     if (L.label && L.box) {
-      const circle = L.label.startsWith('Ø');
-      const text = convertLabel(circle ? L.label.slice(1) : L.label, to);
-      const next = text === null ? L.label : circle ? `Ø${text}` : text;
-      if (next !== L.label) {
+      const next = convertExact(L.label, to, L.exact);
+      if (next && next.text !== L.label) {
         changes.push([L, next]);
       }
     }
   }
   changes.forEach(([L]) => untake(s, (L.box as LabelBox).rect));
-  changes.forEach(([L, text]) => labelLine(s, L, text, (L.box as LabelBox).side));
+  changes.forEach(([L, next]) => {
+    labelLine(s, L, next.text, (L.box as LabelBox).side);
+    L.exact = next;
+  });
   return changes.length + areas;
 }
 
@@ -436,12 +453,14 @@ export async function openDraft() {
       circleLeaders: found0.leaders,
       nextId: DIM_ID_BASE,
       steps: [],
+      known: [],
       failed: 0,
       version: 0,
       built: null,
       building: null,
     };
     draft = session;
+    findPageAreas(session, d.texts);
     const ends = found.flatMap(x => [x.shut.x, x.shut.y]);
     const segTrim = segs.map(x => (x ? 1 : 0));
     const circles = d.circles.flatMap(c => [c.c.x, c.c.y, c.r, Math.max(1, inkPx(c.pen.width))]);
@@ -471,6 +490,7 @@ export async function openDraft() {
       trimmable: segs.filter(x => x).length,
       circles: d.circles.map(c => ({c: c.c, r: c.r, w: c.pen.width})),
       circleLabels: session.circleLabels.map((t, i) => t && {text: t.text, leader: session.circleLeaders[i]}),
+      pageAreas: session.drawn.filter(L => L.area).map(L => L.label),
       pen,
       labels: s.draftLabels,
     });
@@ -509,10 +529,11 @@ function pageSeg(l: Seg, d: PageDrawing, leaves: Set<Seg>, penNow: Pen): PageSeg
 
 /**
  * One step, as DraftView's: a line drawn, a shape, a trim or a Dim. The lines it added to the
- * session and took out of it, and the page's lines and circles it first took out (indices into
+ * session and took out of it (copies of those whose labels it moved, and area labels it changed,
+ * too: settleLabels), and the page's lines and circles it first took out (indices into
  * DraftSession.segs and .circles).
  */
-type DraftStep = {id: number; added: DraftLine[]; removed: DraftLine[]; cutPages: number[]; cutCircles: number[]; dim?: boolean};
+type DraftStep = {id: number; added: DraftLine[]; removed: DraftLine[]; cutPages: number[]; cutCircles: number[]; dim?: boolean; trim?: boolean};
 
 /**
  * One drawn line, kept until Done writes it; or a circle (a and b its centre, `value` its diameter).
@@ -544,8 +565,14 @@ type DraftLine = {
   leader?: Seg[];
   /** What's left of a page circle's leader once Dim moved it: never a line Dim resizes. */
   isLeader?: boolean;
-  /** An Area label's (no ink, just the label): the shape's area in page px², and its middle. */
-  area?: {px2: number; centre: Point};
+  /**
+   * An Area label's (no ink, just the label): the shape's area in page px², and its middle. `page`
+   * is the area label in the note it stands for (findPageAreas): Done rewrites that one, and only
+   * if Convert, a Dim or a line drawn changed it (asOnPage).
+   */
+  area?: {px2: number; centre: Point; page?: PageText};
+  /** Its label as Convert wrote it, and the exact length that stands for: the next Convert starts there. */
+  exact?: ExactLabel;
 };
 
 /**
@@ -587,11 +614,13 @@ export function onDraftLine(e: any) {
   // DraftView's arcDots ends the swing with a dot that starts exactly where the door shuts.
   const shut = dots && dots.length ? dots[dots.length - 1].start : undefined;
   const L: DraftLine = {id: Number(e.id), a, b, value, tool, ink, label: null, box: null, marks, page: -1, pageCircle: -1, shut};
+  const crossed = freeCrossed(s, marks);
   if (getSettings().draftLabels && value > 0) {
     labelLine(s, L);
   }
   s.drawn.push(L);
-  s.steps.push({id: L.id, added: [L], removed: [], cutPages: [], cutCircles: []});
+  const settled = settleLabels(s, L.marks, crossed);
+  s.steps.push({id: L.id, added: [L, ...settled.added], removed: settled.removed, cutPages: [], cutCircles: []});
   s.version++;
   showSession(s);
   buildSticker(s);
@@ -603,6 +632,7 @@ export function onDraftLine(e: any) {
     tool,
     ink: ink.length,
     label: L.label,
+    settled: settledLog(settled),
     snaps: {start: e.startSnapped, end: e.endSnapped, startOnLine: e.startOnLine, endOnLine: e.endOnLine, aligned: e.aligned, angle: e.angleSnapped, length: e.lengthSnapped},
     moves: e.moves,
     ms: e.ms,
@@ -621,6 +651,9 @@ function labelLine(s: DraftSession, L: DraftLine, text?: string, prefer?: LabelS
   if (text === undefined) {
     const t = labelText(L.value, s.unit === 'mm' ? 'mm' : 'ftin');
     text = c ? `Ø${t}` : t;
+  }
+  if (text !== L.label) {
+    L.exact = undefined; // what Convert knew was for the old text
   }
   L.label = text;
   if (c) {
@@ -690,6 +723,12 @@ const leaderInk = (s: DraftSession, L: DraftLine): Ink[] => (L.leader || []).map
 
 /** A line's ink, with its label's leader if it has one (a circle's). */
 const inkOf = (s: DraftSession, L: DraftLine): Ink[] => (L.leader ? [...L.ink, ...leaderInk(s, L)] : L.ink);
+
+/**
+ * An area label from the note that reads as it does there, where it is there: the note shows it,
+ * and Done leaves it (converted and back, it's as it was).
+ */
+const asOnPage = (L: DraftLine): boolean => !!(L.area && L.area.page && L.label === L.area.page.text && L.box && sameSpot(L.box.rect, L.area.page.rect));
 
 function untake(s: DraftSession, r: Rect) {
   const i = s.taken.indexOf(r);
@@ -769,11 +808,16 @@ export function onDraftTrim(e: any) {
     return L;
   });
   s.drawn.push(...added);
-  s.steps.push({id, added, removed: old ? [old] : [], cutPages: target < 0 ? [page] : [], cutCircles: []});
+  // The step first, so the page line it cut is out of the shapes areas are found in.
+  const step: DraftStep = {id, added: [...added], removed: old ? [old] : [], cutPages: target < 0 ? [page] : [], cutCircles: [], trim: true};
+  s.steps.push(step);
+  const settled = settleLabels(s, [], []);
+  step.added.push(...settled.added);
+  step.removed.push(...settled.removed);
   s.version++;
   showSession(s);
   buildSticker(s);
-  log('draft.trim', {id, target, page, pieces: added.map(L => ({id: L.id, a: L.a, b: L.b, value: L.value, label: L.label})), cut: e.cut, ms: e.ms});
+  log('draft.trim', {id, target, page, pieces: added.map(L => ({id: L.id, a: L.a, b: L.b, value: L.value, label: L.label})), settled: settledLog(settled), cut: e.cut, ms: e.ms});
 }
 
 /** A circle as 24 straight stretches round it, `w` px wide: marks to keep labels off it. */
@@ -831,6 +875,10 @@ export function onDraftShape(e: any) {
     log('draft.shape.empty', {id, kind});
     return;
   }
+  const crossed = freeCrossed(
+    s,
+    added.flatMap(L => L.marks),
+  );
   // Labels after all the shape's ink is in the marks, so none sits on another side.
   const raw: any[] = Array.isArray(e.lines) ? e.lines : [];
   const flagged = added.map((L, i) => (i < raw.length ? !!raw[i].label : true));
@@ -851,13 +899,19 @@ export function onDraftShape(e: any) {
     }
   });
   s.drawn.push(...added);
-  s.steps.push({id, added, removed: [], cutPages: [], cutCircles: []});
+  const settled = settleLabels(
+    s,
+    added.flatMap(L => L.marks),
+    crossed,
+  );
+  s.steps.push({id, added: [...added, ...settled.added], removed: settled.removed, cutPages: [], cutCircles: []});
   s.version++;
   showSession(s);
   buildSticker(s);
   log('draft.shape', {
     id,
     kind,
+    settled: settledLog(settled),
     lines: added.filter(L => !L.ink[0].circle).map(L => ({id: L.id, a: L.a, b: L.b, value: L.value, label: L.label})),
     circles: added.filter(L => L.ink[0].circle).map(L => ({id: L.id, c: L.a, r: L.ink[0].circle?.r, value: L.value, label: L.label})),
     source: kind === 'offset' ? {target, page, pageCircle, offset: e.offset} : undefined,
@@ -1249,10 +1303,56 @@ function areaWorld(s: DraftSession): {segs: AreaSeg[]; circles: AreaCircle[]} {
   return {segs, circles};
 }
 
-/** A shape's area in page px²: one of flat and upright sides has them tidied to whole steps first, as their labels are. */
-function areaPx2(s: DraftSession, shape: AreaShape): number {
+/**
+ * A shape's area in page px²: one of flat and upright sides has them tidied to whole steps first
+ * (in `unit`, the session's unless said), as their labels are.
+ */
+function areaPx2(s: DraftSession, shape: AreaShape, unit: Unit = s.unit): number {
   const k = pxPerMm(s.width);
-  return shape.circle ? shape.px2 : tidyArea(shape.corners, lengthToPx(draftStep(s.unit, s.scaleN, k), s.unit, s.scaleN, k));
+  return shape.circle ? shape.px2 : tidyArea(shape.corners, lengthToPx(draftStep(unit, s.scaleN, k), unit, s.scaleN, k));
+}
+
+/** How far into a shape to look for it from an area label placed just outside it (placeArea). */
+const AREA_PROBE_PX = [3, 8, 16, 32];
+
+/**
+ * The area labels already in the note, each matched to its shape: found from the label's middle,
+ * or back across the gap from a label placed just outside a small shape, and whose area reads as
+ * the label does, in the label's units. Each joins the session as an area label standing for the
+ * note's (area.page, at `a` the point its shape was found from), so Convert, Dim and lines drawn
+ * change it as they do the session's, and Done rewrites it if they did. One whose shape isn't
+ * found, or whose shape's area reads otherwise now, is left alone.
+ */
+function findPageAreas(s: DraftSession, texts: PageText[]) {
+  const world = areaWorld(s);
+  const k = pxPerMm(s.width);
+  for (const t of texts) {
+    const kind = t.label ? null : areaKind(t.text);
+    if (!kind) {
+      continue;
+    }
+    const r = t.rect;
+    const cx = Math.round((r.left + r.right) / 2);
+    const cy = Math.round((r.top + r.bottom) / 2);
+    const probes = [
+      {x: cx, y: cy},
+      ...AREA_PROBE_PX.flatMap(d => [
+        {x: cx, y: r.top - LABEL_GAP_PX - d}, // a label below its shape
+        {x: cx, y: r.bottom + LABEL_GAP_PX + d}, // above
+        {x: r.left - LABEL_GAP_PX - d, y: cy}, // right of it
+        {x: r.right + LABEL_GAP_PX + d, y: cy}, // left
+      ]),
+    ];
+    for (const q of probes) {
+      const shape = shapeAt(world.segs, world.circles, q);
+      const metric = kind === 'metric';
+      const px2 = shape ? areaPx2(s, shape, metric ? 'mm' : 'ftin') : 0;
+      if (shape && areaText(px2, metric, s.scaleN, k) === t.text) {
+        s.drawn.push({id: s.nextId++, a: q, b: q, value: 0, tool: 'area', ink: [], label: t.text, box: {rect: t.rect, align: t.align, side: 'above'}, marks: [], page: -1, pageCircle: -1, area: {px2, centre: shape.centre, page: t}});
+        break;
+      }
+    }
+  }
 }
 
 /** A label box for `text` centred on `q`. */
@@ -1298,12 +1398,64 @@ function placeArea(s: DraftSession, shape: AreaShape, text: string): {at: Point;
 }
 
 /**
- * After a Dim, the session's area labels whose shape it changed: each finds its shape again, from
- * its label's spot, else the shape's old middle, and if the area's text changed it's replaced by
- * one with the new text, placed again (placeArea). Returns the old and new, for the Dim's Undo step
- * (the view holds no area labels, so they aren't sent to it). One whose shape is gone is left.
+ * The session's labels that new ink (`fresh`) runs through, but area labels (refreshAreas): their
+ * spots are freed, before the new ink is labelled, so its labels go where they would on clear
+ * paper and these move instead (clearCrossed). Call before the new lines join the session.
  */
-function refreshAreas(s: DraftSession): {added: DraftLine[]; removed: DraftLine[]} {
+function freeCrossed(s: DraftSession, fresh: Seg[]): DraftLine[] {
+  const crossed = s.drawn.filter(L => !L.area && L.label && L.box && fresh.some(m => inkHits(m, (L.box as LabelBox).rect)));
+  crossed.forEach(L => untake(s, (L.box as LabelBox).rect));
+  return crossed;
+}
+
+/**
+ * The labels freeCrossed freed, each placed again clear of the new ink and its labels, on the side
+ * it had (a circle's on a new leader). Each line is replaced by a copy with its new spot, so the
+ * change's Undo step takes the move back too. Returns the old lines and their copies.
+ */
+function clearCrossed(s: DraftSession, crossed: DraftLine[]): {added: DraftLine[]; removed: DraftLine[]} {
+  const added: DraftLine[] = [];
+  const removed: DraftLine[] = [];
+  for (const L of crossed) {
+    const N: DraftLine = {...L, marks: [...L.marks]};
+    forget(s, L);
+    s.drawn.push(N);
+    s.marks.push(...N.marks);
+    labelLine(s, N, N.label as string, (N.box as LabelBox).side);
+    removed.push(L);
+    added.push(N);
+  }
+  return {added, removed};
+}
+
+/**
+ * After a change that added ink `fresh`, its own lines labelled: the labels it crosses (`crossed`,
+ * from freeCrossed) move (clearCrossed), and area labels follow their shapes (refreshAreas). For
+ * its step.
+ */
+function settleLabels(s: DraftSession, fresh: Seg[], crossed: DraftLine[]): {added: DraftLine[]; removed: DraftLine[]; ms: number} {
+  const t = Date.now();
+  const moved = clearCrossed(s, crossed);
+  const areas = refreshAreas(s, fresh);
+  return {added: [...moved.added, ...areas.added], removed: [...moved.removed, ...areas.removed], ms: Date.now() - t};
+}
+
+/** What settleLabels changed, for the log: labels moved, areas' new text, and how long it took. */
+const settledLog = (x: {added: DraftLine[]; ms: number}) => ({
+  moved: x.added.filter(L => !L.area).map(L => L.label),
+  areas: x.added.filter(L => L.area).map(L => L.label),
+  ms: x.ms,
+});
+
+/**
+ * After a change, the session's area labels (the note's too, findPageAreas) whose shape it changed,
+ * or that ink it added (`fresh`) runs through: each finds its shape again, from the point it was
+ * found from (`a`), else the shape's old middle, and if the area's text (in its own units) changed
+ * or its label is crossed it's replaced by one with the new text, placed again (placeArea).
+ * Returns the old and new, for the change's Undo step (the view holds no area labels, so they
+ * aren't sent to it). One whose shape is gone is left.
+ */
+function refreshAreas(s: DraftSession, fresh: Seg[] = []): {added: DraftLine[]; removed: DraftLine[]} {
   const added: DraftLine[] = [];
   const removed: DraftLine[] = [];
   const old = s.drawn.filter(L => L.area && L.label && L.box);
@@ -1313,23 +1465,28 @@ function refreshAreas(s: DraftSession): {added: DraftLine[]; removed: DraftLine[
   const world = areaWorld(s);
   const k = pxPerMm(s.width);
   for (const L of old) {
-    const was = L.area as {px2: number; centre: Point};
-    const shape = shapeAt(world.segs, world.circles, L.a) || shapeAt(world.segs, world.circles, was.centre);
+    const was = L.area as NonNullable<DraftLine['area']>;
+    const byA = shapeAt(world.segs, world.circles, L.a);
+    const shape = byA || shapeAt(world.segs, world.circles, was.centre);
     if (!shape) {
       continue;
     }
-    const px2 = areaPx2(s, shape);
-    const text = areaText(px2, s.unit === 'mm', s.scaleN, k);
-    if (text === L.label) {
+    // In the label's own units: one from the note, or from before Units changed, keeps them.
+    const kind = areaKind(L.label);
+    const metric = kind ? kind === 'metric' : s.unit === 'mm';
+    const px2 = areaPx2(s, shape, metric ? 'mm' : 'ftin');
+    const text = areaText(px2, metric, s.scaleN, k);
+    const box = L.box as LabelBox;
+    if (text === L.label && !fresh.some(m => inkHits(m, box.rect))) {
       continue;
     }
-    const box = L.box as LabelBox;
     forget(s, L);
     // Placed again for its shape now (the old spot may be on its new sides), else kept where it was.
     const placed = placeArea(s, shape, text);
-    const at = placed ? placed.at : L.a;
     const rect = placed ? centredBox(placed.at, text) : refitLabel(box.rect, box.align, text);
-    const N: DraftLine = {...L, id: s.nextId++, a: at, b: at, label: text, box: {...box, rect}, marks: [], area: {px2, centre: shape.centre}};
+    // `a` stays a point the shape was found from: a label just outside a small shape may sit in another.
+    const a = byA ? L.a : was.centre;
+    const N: DraftLine = {...L, id: s.nextId++, a, b: a, label: text, box: {...box, rect}, marks: [], area: {...was, px2, centre: shape.centre}};
     s.drawn.push(N);
     s.taken.push((N.box as LabelBox).rect);
     removed.push(L);
@@ -1386,7 +1543,8 @@ export async function onDraftArea(e: any) {
   }
   const {at, clear} = placed;
   const box: LabelBox = {rect: centredBox(at, text), align: 1, side: 'above'};
-  const L: DraftLine = {id, a: at, b: at, value: 0, tool: 'area', ink: [], label: text, box, marks: [], page: -1, pageCircle: -1, area: {px2, centre: shape.centre}};
+  // `a` is the tap, inside the shape, to find it again by (refreshAreas): the label may be outside it.
+  const L: DraftLine = {id, a: p, b: p, value: 0, tool: 'area', ink: [], label: text, box, marks: [], page: -1, pageCircle: -1, area: {px2, centre: shape.centre}};
   s.drawn.push(L);
   s.taken.push(box.rect);
   s.steps.push({id, added: [L], removed: [], cutPages: [], cutCircles: []});
@@ -1561,7 +1719,12 @@ async function applyDim(s: DraftSession, edit: DimEdit, t: DimTarget, text: stri
     s.marks.push(...L.marks);
     added.push(L);
   });
-  // Labels once all the new ink is in the marks, so none sits on a line that just moved there.
+  // Labels once all the new ink is in the marks, so none sits on a line that just moved there;
+  // others' labels it runs through give up their spots first.
+  const crossed = freeCrossed(
+    s,
+    added.flatMap(L => L.marks),
+  );
   const T = edit.kind === 'line' ? items.findIndex(c => c.key === t.key) : -1;
   const lenOf = (p: Point, q: Point) => distance(p, q);
   items.forEach((c, i) => {
@@ -1574,6 +1737,7 @@ async function applyDim(s: DraftSession, edit: DimEdit, t: DimTarget, text: stri
     if (lead && w.box) {
       // A page circle's label on a leader in the note: it moves with the leader, its text set again.
       L.label = c.how === 'moved' ? w.label : text;
+      L.exact = c.how === 'moved' && w.old ? w.old.exact : undefined;
       L.box = {...w.box, rect: refitLabel(shiftRect(w.box.rect, lead), w.box.align, L.label)};
       s.taken.push(L.box.rect);
       return;
@@ -1583,6 +1747,7 @@ async function applyDim(s: DraftSession, edit: DimEdit, t: DimTarget, text: stri
       const rect = shiftRect(w.box.rect, d);
       if (onArea(rect)) {
         L.label = w.label;
+        L.exact = w.old && w.old.exact;
         L.box = {...w.box, rect};
         s.taken.push(rect);
         if (w.old && w.old.leader) {
@@ -1620,12 +1785,21 @@ async function applyDim(s: DraftSession, edit: DimEdit, t: DimTarget, text: stri
     added.forEach(L => forget(s, L));
     removed.forEach(L => restore(s, L));
     retake(s, cutP, cutC);
+    crossed.forEach(L => s.taken.push((L.box as LabelBox).rect));
     log('draft.dim.refused', {id, keys: items.map(c => c.key)});
     return false;
   }
   s.drawn.push(...added);
-  const areas = refreshAreas(s);
-  s.steps.push({id, added: [...added, ...areas.added], removed: [...removed, ...areas.removed], cutPages: cutP, cutCircles: cutC, dim: true});
+  // The step first, so the page lines and circles it took out are out of the shapes areas are found in.
+  const step: DraftStep = {id, added: [...added], removed: [...removed], cutPages: cutP, cutCircles: cutC, dim: true};
+  s.steps.push(step);
+  const settled = settleLabels(
+    s,
+    added.flatMap(L => L.marks),
+    crossed,
+  );
+  step.added.push(...settled.added);
+  step.removed.push(...settled.removed);
   s.version++;
   showSession(s);
   buildSticker(s);
@@ -1638,7 +1812,7 @@ async function applyDim(s: DraftSession, edit: DimEdit, t: DimTarget, text: stri
     changes: items.map((c, i) => ({key: c.key, how: c.how, id: added[i].id, ...('a' in c ? {a: c.a, b: c.b} : {c: c.c, r: c.r}), label: added[i].label})),
     cutPages: cutP,
     cutCircles: cutC,
-    areas: areas.added.map(L => L.label),
+    settled: settledLog(settled),
   });
   return true;
 }
@@ -1674,14 +1848,18 @@ async function moveCircle(s: DraftSession, K: DraftLine): Promise<boolean> {
 function showSession(s: DraftSession) {
   const bar = store.get().draft;
   if (bar && store.get().mode === 'draft' && draft === s) {
-    const labels: DraftLabel[] = s.drawn.flatMap(L => (L.label && L.box ? [{id: L.id, text: L.label, ...L.box.rect, align: L.box.align, leader: L.leader ? segsOf(L.leader) : undefined}] : []));
+    const labels: DraftLabel[] = s.drawn.flatMap(L => (L.label && L.box && !asOnPage(L) ? [{id: L.id, text: L.label, ...L.box.rect, align: L.box.align, leader: L.leader ? segsOf(L.leader) : undefined}] : []));
     // The old labels of page lines Trim cut or Dim changed, and of page circles Dim changed, painted
     // over until Done rewrites them.
-    const old = [...cutPages(s).map(n => s.segs[n] && (s.segs[n] as PageSeg).label), ...cutCircles(s).map(n => s.circleLabels[n])];
+    const old = [
+      ...cutPages(s).map(n => s.segs[n] && (s.segs[n] as PageSeg).label),
+      ...cutCircles(s).map(n => s.circleLabels[n]),
+      ...s.drawn.filter(L => L.area && L.area.page && !asOnPage(L)).map(L => (L.area as NonNullable<DraftLine['area']>).page),
+    ];
     const masks: DraftLabel[] = old.flatMap(t => (t ? [{id: -1, text: t.text, ...t.rect, align: t.align}] : []));
-    const trims = s.steps.filter(x => !x.dim && (x.removed.length || x.cutPages.length)).length;
+    const trims = s.steps.filter(x => x.trim).length;
     const dims = s.steps.filter(x => x.dim).length;
-    const areas = s.drawn.filter(L => L.area).length;
+    const areas = s.drawn.filter(L => L.area && !asOnPage(L)).length;
     const mine = s.drawn.filter(L => L.page < 0 && L.pageCircle < 0 && !L.area);
     const circles = mine.filter(L => L.ink.length === 1 && L.ink[0].circle).length;
     store.set({draft: {...bar, lines: mine.length - circles, circles, trims, dims, areas, failed: s.failed, labels, masks, scaleLock: scaleLock(s)}});
@@ -1695,7 +1873,7 @@ function showSession(s: DraftSession) {
  */
 function stickerLines(s: DraftSession, skip: Set<number> = new Set()): DraftLine[] {
   const keep = new Set(keepers(s).values());
-  return s.drawn.filter(L => !keep.has(L) && L.pageCircle < 0 && !skip.has(L.page));
+  return s.drawn.filter(L => !keep.has(L) && L.pageCircle < 0 && !skip.has(L.page) && !(L.area && L.area.page));
 }
 
 /**
@@ -1786,7 +1964,7 @@ async function writeSession(s: DraftSession) {
   if (s.building) {
     await s.building;
   }
-  const lines = s.drawn;
+  const lines = s.drawn.filter(L => !asOnPage(L));
   if (!lines.length) {
     return;
   }
@@ -1828,6 +2006,15 @@ async function writeSession(s: DraftSession) {
       }
       info.circlesMoved = moved;
       info.circleMs = Date.now() - t0;
+    }
+    // Labels already in the note: area labels Convert, a Dim or a line changed, rewritten where
+    // they were placed again; and line labels the session's ink runs through, moved clear of it.
+    const t2 = Date.now();
+    const reworded = await rewritePageAreas(s);
+    const uncrossed = await moveCrossedLabels(s);
+    if (reworded.done + reworded.failed + uncrossed.done + uncrossed.failed) {
+      Object.assign(info, {areasRewritten: reworded.done, labelsMoved: uncrossed.done, rewriteMs: Date.now() - t2});
+      s.failed += reworded.failed + uncrossed.failed;
     }
     // The scale note: written on a page that has none, rewritten if the card changed an empty
     // page's scale (Matt, 2026-12-06: at Done, and only if something was drawn).
@@ -1882,6 +2069,63 @@ async function writeSession(s: DraftSession) {
     info.ms = Date.now() - t;
     log('draft.write', info);
   }
+}
+
+/**
+ * Done, for the note's area labels the session changed (findPageAreas, asOnPage): each rewritten
+ * with its new text where it was placed again (an Undo step each in the note).
+ */
+async function rewritePageAreas(s: DraftSession): Promise<{done: number; failed: number}> {
+  let done = 0;
+  let failed = 0;
+  for (const L of s.drawn) {
+    const t = L.area && L.area.page;
+    if (t && !asOnPage(L) && L.label && L.box) {
+      if (await rewriteLabel({num: 0, text: t.text, rect: t.rect}, L.label, L.box, s.marks)) {
+        done++;
+      } else {
+        failed++;
+      }
+    }
+  }
+  return {done, failed};
+}
+
+/**
+ * Done, for the labels of page lines that the session's ink runs through (not those of lines Trim
+ * or Dim took out: their pieces' labels are written instead): each moved beside its line where it's
+ * clear of everything, keeping its side if it can (an Undo step each in the note). One with nowhere
+ * clear stays.
+ */
+async function moveCrossedLabels(s: DraftSession): Promise<{done: number; failed: number}> {
+  let done = 0;
+  let failed = 0;
+  const fresh = s.drawn.flatMap(L => L.marks);
+  const cut = new Set(cutPages(s));
+  for (let n = 0; n < s.segs.length; n++) {
+    const ps = s.segs[n];
+    const t = ps && ps.label;
+    if (!ps || !t || cut.has(n) || !fresh.some(m => inkHits(m, t.rect))) {
+      continue;
+    }
+    const isClear = clearOf(
+      s.marks,
+      s.taken.filter(r => r !== t.rect).map(r => grow(r, LABEL_GAP_PX)),
+    );
+    const spot = spotFor(ps.seg, t.text, isClear, s.marks, pageBox(t).side);
+    if (!spot.clear) {
+      log('draft.label.crossed', {text: t.text, rect: t.rect, moved: false});
+      continue;
+    }
+    if (await rewriteLabel({num: 0, text: t.text, rect: t.rect}, t.text, spot.box, s.marks)) {
+      untake(s, t.rect);
+      s.taken.push(spot.box.rect);
+      done++;
+    } else {
+      failed++;
+    }
+  }
+  return {done, failed};
 }
 
 /**

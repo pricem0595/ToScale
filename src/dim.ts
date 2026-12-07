@@ -289,19 +289,73 @@ export function regularPolygon(w: DimWorld, key: string): Polygon | null {
   return {keys: ring.map(M => M.key), corners, centre, side: mean};
 }
 
+/** A side this near flat or upright, in degrees, is made exactly so when a polygon is rebuilt. */
+const SQUARE_DEG = 1.5;
+
 /**
- * Polygon `poly` scaled about its centre so each side is `sidePx` long. Its corners move as one, so
- * the sides stay joined; lines that end on a corner or a side stretch to stay on it (a door moves
- * whole, with its hinge).
+ * The corners of polygon `poly` made again regular about its centre, with sides `sidePx` long and
+ * turned as it was: on a circle, from the average of its corners' turns, and a side within
+ * SQUARE_DEG of flat or upright made exactly so. Scaling its corners would scale their whole-pixel
+ * error with them: a page hexagon given 10 mm sides got 10.16 and 9.89 mm ones (0.13.0).
+ */
+function regularCorners(poly: Polygon, sidePx: number): Point[] {
+  const n = poly.corners.length;
+  const step = (2 * Math.PI) / n;
+  const angles = poly.corners.map(p => heading(poly.centre, p));
+  const dir = Math.sign(turnOf(angles[0], angles[1])) || 1;
+  let sx = 0;
+  let sy = 0;
+  angles.forEach((a, i) => {
+    sx += Math.cos(a - dir * i * step);
+    sy += Math.sin(a - dir * i * step);
+  });
+  let a0 = Math.atan2(sy, sx);
+  const r = sidePx / (2 * Math.sin(Math.PI / n));
+  const corner = (i: number) => add(poly.centre, {x: r * Math.cos(a0 + dir * i * step), y: r * Math.sin(a0 + dir * i * step)});
+  const quarter = Math.PI / 2;
+  let off = Infinity;
+  for (let i = 0; i < n; i++) {
+    const h = heading(corner(i), corner((i + 1) % n));
+    const d = h - Math.round(h / quarter) * quarter;
+    if (Math.abs(d) < Math.abs(off)) {
+      off = d;
+    }
+  }
+  if (Math.abs(off) <= (SQUARE_DEG * Math.PI) / 180) {
+    a0 -= off;
+  }
+  return Array.from({length: n}, (_, i) => whole(corner(i)));
+}
+
+/**
+ * Polygon `poly` made regular again about its centre with each side `sidePx` long (regularCorners).
+ * Its corners move as one, so the sides stay joined; lines that end on a corner or a side stretch
+ * to stay on it (a door moves whole, with its hinge).
  */
 export function resizePolygon(w: DimWorld, poly: Polygon, sidePx: number): DimEdit | null {
   if (!(sidePx >= 1) || !(poly.side > 0)) {
     return null;
   }
   const f = sidePx / poly.side;
-  const map = (p: Point) => whole(add(poly.centre, times(sub(p, poly.centre), f)));
-  const corners = poly.corners.map(map);
+  const corners = regularCorners(poly, sidePx);
   const n = poly.corners.length;
+  // A corner goes to its new corner, a point along a side as far along the new one, else it scales.
+  const map = (p: Point): Point => {
+    const k = poly.corners.findIndex(q => distance(p, q) <= END_PX);
+    if (k >= 0) {
+      return corners[k];
+    }
+    for (let i = 0; i < n; i++) {
+      const a = poly.corners[i];
+      const b = poly.corners[(i + 1) % n];
+      if (segDistance(p, a, b) <= ON_PX) {
+        const ab = sub(b, a);
+        const t = ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / (ab.x * ab.x + ab.y * ab.y);
+        return whole(add(corners[i], times(sub(corners[(i + 1) % n], corners[i]), t)));
+      }
+    }
+    return whole(add(poly.centre, times(sub(p, poly.centre), f)));
+  };
   const edit: DimEdit = {kind: 'polygon', lines: [], circles: []};
   const keys = new Set(poly.keys);
   poly.keys.forEach((k, i) => {

@@ -10,7 +10,7 @@
  */
 import {PluginCommAPI, PluginFileAPI, PluginNoteAPI} from 'sn-plugin-lib';
 import {errorText, log} from './log';
-import {LABEL_FONT, LabelBox, LabelKind, convertLabel, parseLabel} from './labels';
+import {ExactLabel, LABEL_FONT, LabelBox, LabelKind, convertExact, parseLabel} from './labels';
 import type {Point} from './geometry';
 import type {PageLine} from './lineOps';
 import {isStraightLine} from './lineOps';
@@ -368,50 +368,66 @@ function sameRect(a: Rect, b: Rect): boolean {
  * where it was written (seen on the Nomad, 2026-12-06), which made Convert rewrite labels that were
  * already right, an Undo step each.
  */
-function sameSpot(a: Rect, b: Rect): boolean {
+export function sameSpot(a: Rect, b: Rect): boolean {
   const close = (p: number, q: number) => Math.abs(p - q) <= 2;
   return close(a.left, b.left) && close(a.top, b.top) && close(a.right, b.right) && close(a.bottom, b.bottom);
 }
 
+/** A page label as Convert left it: its text, where it is, and the exact length it stands for. */
+export type KnownLabel = ExactLabel & {rect: Rect};
+
 /**
- * Convert: rewrite the page's labels in another kind, one at a time, each with its own lasso
- * (modifyLassoText), waiting with page reads until each change shows: a lasso made while the note
- * app is still finishing the last one is dropped (0.4.1). One Undo step per label.
+ * Convert: rewrite the page's labels, circles' ("Ø3ft") too, in another kind, one at a time, each
+ * with its own lasso (modifyLassoText), waiting with page reads until each change shows: a lasso
+ * made while the note app is still finishing the last one is dropped (0.4.1). One Undo step per
+ * label. `known` is what the last Convert left (its `known`): a label still as it left it converts
+ * from its exact length, not its rounded text.
  */
 export async function convertLabels(
   path: string,
   page: number,
   pageWidth: number,
   to: LabelKind,
-): Promise<{labels: number; changed: number; failed: number}> {
+  known: KnownLabel[] = [],
+): Promise<{labels: number; changed: number; failed: number; known: KnownLabel[]}> {
   const t = Date.now();
   const d = await readDrawing(path, page, pageWidth);
-  const labels = d.texts.filter(x => x.label);
+  const labels = d.texts.filter(x => x.label || (x.text.startsWith('Ø') && !!parseLabel(x.text.slice(1))));
+  const now: KnownLabel[] = [];
   // Where each text box is: a label's entry moves as it is rewritten, so the next avoids it.
   const boxes = d.texts.map(x => x.rect);
   let changed = 0;
   let failed = 0;
   const report: any[] = [];
   for (const x of labels) {
-    const text = convertLabel(x.text, to) ?? x.text;
+    const r = convertExact(
+      x.text,
+      to,
+      known.find(e => e.text === x.text && sameSpot(e.rect, x.rect)),
+    );
+    const text = r ? r.text : x.text;
+    const mm = r ? r.mm : 0;
     const k = d.texts.indexOf(x);
     const others = boxes.filter((_, i) => i !== k);
     // A longer label ("609.6mm" for "2ft") can reach another line or label: the first clear spot.
     const box = x.line ? spotFor(x.line, text, clearOf(d.marks, others), d.marks).box : labelBoxFor(x, text, null, x.rect);
     if (text === x.text && sameSpot(box.rect, x.rect)) {
+      now.push({text, rect: x.rect, mm});
       continue;
     }
     if (await rewriteLabel({num: 0, text: x.text, rect: x.rect}, text, box, d.marks)) {
       await awaitText(path, page, text, box.rect);
       boxes[k] = box.rect;
       changed++;
+      now.push({text, rect: box.rect, mm});
     } else {
       failed++;
+      now.push({text: x.text, rect: x.rect, mm});
     }
     report.push({from: x.text, to: text, beside: !!x.line});
   }
   log('page.convert.labels', {page, to, labels: labels.length, report, changed, failed, ms: Date.now() - t});
-  return {labels: labels.length, changed, failed};
+  return {labels: labels.length, changed, failed, known: now};
 }
 
 /** Read the page until no text box is left at `rect`, then one more read. */
