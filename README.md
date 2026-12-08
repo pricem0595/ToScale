@@ -20,9 +20,10 @@ Made for the Supernote Nomad.
 > skipped it, ToScale asks the first time you open it. Choose **Always allow**; "Allow this time
 > only" lasts only until ToScale closes.
 
-For the measuring template (optional, see [The template](#the-template)), copy
-[`assets/template/ToScaleAxes.png`](assets/template/ToScaleAxes.png) into the `MyStyle` folder on
-your Supernote.
+For a measuring template (optional, see [The template](#the-template)), copy
+[`assets/template/ToScaleAxes.png`](assets/template/ToScaleAxes.png) (feet and inches) or
+[`assets/template/ToScaleAxesMetric.png`](assets/template/ToScaleAxesMetric.png) (metres) into the
+`MyStyle` folder on your Supernote.
 
 ## Drawing
 
@@ -289,16 +290,18 @@ in inches, and `25.5mm` again in mm, not `25.4mm`.
 
 ## The template
 
-`ToScaleAxes.png` is a custom note template with an origin in the bottom-left corner and two
-axes that measure to scale:
+ToScale comes with two custom note templates. Each has an origin in the bottom-left corner and
+two axes that measure to scale. Pick the one that suits your units:
 
-- The **X axis** has a numbered tick every 25.4 mm on paper, with a minor tick every 5.08 mm.
-- The **Y axis** has a numbered tick every 1 in on paper, with a minor tick every quarter inch.
+- **`ToScaleAxes.png`**, for feet and inches. The **X axis** has a numbered tick every 25.4 mm on
+  paper, with a minor tick every 5.08 mm. The **Y axis** has a numbered tick every 1 in on paper,
+  with a minor tick every quarter inch. At 1:N each numbered tick is N inches (25.4 × N mm). At
+  1:20, for example, a line from 0 to 3 on the Y axis is 60 in (5 ft).
+- **`ToScaleAxesMetric.png`**, for metres. Both axes have a numbered tick every 20 mm on paper, a
+  longer minor tick at 10 mm and short ones every 2 mm. At 1:N each numbered tick is 20 × N mm:
+  1 m at 1:50, 2 m at 1:100, 10 cm at 1:5. At 1:50, for example, a line from 0 to 3 is 3 m.
 
-At 1:N each numbered tick is N inches (25.4 × N mm). At 1:20, for example, a line from 0 to 3 on
-the Y axis is 60 in (5 ft).
-
-To use it, copy it to `MyStyle` (see [Install](#install)) and pick it as the template when you
+To use one, copy it to `MyStyle` (see [Install](#install)) and pick it as the template when you
 create a note or add a page.
 
 ## Known limitations
