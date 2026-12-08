@@ -335,14 +335,31 @@ function regularArea(ring: Point[], stepPx: number): number | null {
 }
 
 /**
+ * The area `raw` of a ring with sloping sides, scaled as its overall width and height tidy: each
+ * within read-back error of a whole number of `stepPx` is taken as that many steps. A rectangle with
+ * a rounded or chamfered corner (Corner, 0.16.0) reads back a pixel or two wide as its sides do,
+ * enough to hide what the corner took off; other shapes change by no more than that error.
+ */
+function boxArea(pts: Point[], raw: number, stepPx: number): number {
+  const fit = (len: number) => {
+    const k = Math.round(len / stepPx);
+    const tol = Math.min(READBACK_PX + STRETCH * len, 0.4 * stepPx);
+    return k > 0 && Math.abs(len - k * stepPx) <= tol ? (k * stepPx) / len : 1;
+  };
+  const xs = pts.map(q => q.x);
+  const ys = pts.map(q => q.y);
+  return raw * fit(Math.max(...xs) - Math.min(...xs)) * fit(Math.max(...ys) - Math.min(...ys));
+}
+
+/**
  * A ring's area in px², its sides tidied first if they are all flat or upright. The ring's corners
  * are whole pixels, so a 30 × 25.5 mm rectangle at 1:1 is 354 × 301 px and its corners give 764 mm²,
  * though its labels say 765. So, as the view tidies a flat or upright line's label (DraftView
  * tidyValue), a side within read-back error of a whole number of `stepPx` is taken as that many
  * steps. Lines sticking in (walked down and back) are dropped first, and a side split where a line
  * meets it is taken whole. A regular polygon (sloping sides) gets the exact area for its side,
- * tidied (regularArea). Any other ring with a sloping side, or one whose tidied sides don't close,
- * keeps the area its corners give.
+ * tidied (regularArea). Any other ring with a sloping side gets the area its corners give, scaled as
+ * its width and height tidy (boxArea); one whose tidied sides don't close keeps its corners' area.
  */
 export function tidyArea(ring: Point[], stepPx: number): number {
   const raw = Math.abs(area2(ring)) / 2;
@@ -379,7 +396,7 @@ export function tidyArea(ring: Point[], stepPx: number): number {
     } else if (Math.abs(dx) <= ALIGNED_PX && Math.abs(dy) > ALIGNED_PX) {
       runs.push({h: false, len: dy});
     } else if (Math.abs(dx) > ALIGNED_PX || Math.abs(dy) > ALIGNED_PX) {
-      return regularArea(pts, stepPx) ?? raw; // a sloping side
+      return regularArea(pts, stepPx) ?? boxArea(pts, raw, stepPx); // a sloping side
     }
   }
   for (let changed = true; changed && runs.length > 1; ) {

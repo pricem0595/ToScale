@@ -9,7 +9,9 @@ import {name as appName} from './app.json';
 import {
   DRAFT_BUTTON,
   onDraftArea,
+  onDraftCorner,
   onDraftDim,
+  onDraftExtend,
   onDraftMeasure,
   onDraftLine,
   onDraftTrim,
@@ -84,3 +86,6 @@ DeviceEventEmitter.addListener('ToScaleDraftDim', e => onDraftDim(e));
 DeviceEventEmitter.addListener('ToScaleDraftMeasure', e => onDraftMeasure(e));
 // A tap with Area: the area of the shape there, as a label.
 DeviceEventEmitter.addListener('ToScaleDraftArea', e => onDraftArea(e));
+// Taps with Trim's Extend, and with Corner (0.16.0).
+DeviceEventEmitter.addListener('ToScaleDraftExtend', e => onDraftExtend(e));
+DeviceEventEmitter.addListener('ToScaleDraftCorner', e => onDraftCorner(e));

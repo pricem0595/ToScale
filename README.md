@@ -2,8 +2,9 @@
 
 A Supernote plugin for drawing to scale. Draft lines, rectangles, polygons, circles and doors with
 their real-world size shown live as you draw, snapping to corners, midpoints, crossings, walls,
-straight angles and whole lengths, then offset and trim them, tap a label to give it an exact
-size, measure distances and angles, and label rooms with their area. Tap **Done** and it all goes
+straight angles and whole lengths, then offset, trim and extend them, round or chamfer their
+corners, tap a label to give it an exact size, measure distances and angles, and label rooms with
+their area. Tap **Done** and it all goes
 into the note, with dimension labels and the page's scale.
 
 Made for the Supernote Nomad.
@@ -49,13 +50,14 @@ Outside ToScale, nothing of it runs: the note works as it always does.
 | **Circle** | Drag from the centre outwards. Its label reads, for example, `Ø3ft 8in`, on a leader from its edge. |
 | **Door** | Start on the end of a wall and drag to the door's width. The door opens at 45° or 135° to the wall, at half the pen's width, with a dotted swing back to where it shuts. |
 | **Offset** | Press on a line or circle, then drag: a parallel copy (or a circle round the same centre), in the same pen, dashed if the original is. For wall thicknesses and setbacks. |
-| **Trim** | Tap a line to take out its part between the lines or circles that cross it, the lines that end on it, and where a door shuts on it. While the pen is down, the part that will go shows dotted. |
+| **Trim** | Tap a line to take out its part between the lines or circles that cross it, the lines that end on it, and where a door shuts on it. While the pen is down, the part that will go shows dotted. Tap **Extend** in the bar to extend lines instead: see [Extend](#extend). |
 | **Dim** | Tap a label to give what it measures an exact size: see [Dim](#dim). |
 | **Measure** | Drag between two points to read the distance; tap a line or circle to read its length or diameter. It draws nothing: see [Measure](#measure). |
 | **Area** | Tap inside a closed shape to label it with its area, for example `132.5 sq ft` or `12.27 m²`: see [Area](#area). |
 | **Select** | Tap lines and circles, or drag a box round them, then **Move**, **Copy**, **Array**, **Mirror**, **Rotate** or **Delete** them: see [Select](#select). |
+| **Corner** | Tap where two lines meet, or would meet if they went on, and type a radius to round the corner, or with **Chamfer** how far back to cut it; 0 makes a sharp corner: see [Corner](#corner). |
 
-**Undo**, below the tools, takes back the last line, shape, trim, Dim, area or Select command, with its labels. It is grey when
+**Undo**, below the tools, takes back the last line, shape, trim, extend, corner, Dim, area or Select command, with its labels. It is grey when
 there is nothing to take back. **Settings**, below Undo, opens the [settings](#settings).
 
 ### Dim
@@ -114,8 +116,10 @@ millimetres below 0.1 m² (`765 mm²`), as at 1:1.
   the room's area; tap inside the table for the table's.
 - A circle counts as a shape too.
 - A shape whose sides are all flat or upright has its sides tidied as their labels are, so a
-  30 × 25.5 mm rectangle reads 765 mm². A regular polygon's area comes from its side.
-- An area label follows its shape: if a **Dim**, a line you draw or a **Trim** changes the shape,
+  30 × 25.5 mm rectangle reads 765 mm². A regular polygon's area comes from its side. Any other
+  shape, one with a rounded corner say, has its overall width and height tidied the same way.
+- An area label follows its shape: if a **Dim**, a line you draw, a **Trim**, an **Extend** or a
+  **Corner** changes the shape,
   the label changes with it, and **Undo** puts both back. That goes for area labels already in the
   note too: Draft finds each one's shape when it opens, and **Done** rewrites any that changed.
 
@@ -159,6 +163,34 @@ line on the side it turned to, and an area label is placed again for its shape.
 
 Each is one step for **Undo**, so one Undo takes back a whole array. Lines and circles already in
 the note move, turn or flip in the note at **Done**, as Dim's do; copies go in as new lines.
+
+### Extend
+
+With **Trim** picked, the bar shows **Trim** and **Extend**. With **Extend** on, tap near a line's
+end: that end goes on, straight, to the first line or circle ahead of it, and the line's label
+reads its new length. A line the end already touches doesn't count, so another tap takes it on to
+the next. With nothing ahead, a hint says so, and nothing changes. Doors, and dashed lines already
+in the note, can't be extended.
+
+### Corner
+
+Tap with **Corner** where two lines meet: at a corner, where one runs into the other, where they
+cross, or where they would meet if they went on. Both lines are framed and a keypad opens, on the
+half of the page away from the corner. Type the size and tap **Set**:
+
+- **Round** (the bar's default): an arc of that radius joins the two lines, which are cut back to
+  where it meets them. The arc is drawn as short straight lines, about one for every 7.5° it turns,
+  and isn't labelled.
+- **Chamfer**: each line is cut back that far from the corner, and a straight line joins them.
+- **0**: the lines are cut or extended to meet exactly.
+
+Where two lines cross, each keeps its part on the side you tapped. The two lines' labels read their
+new lengths. **Set** with nothing typed uses the size you set last. If the size won't fit on the
+shorter line, the keypad says so. Tapping a corner made this session again and setting another size
+or **Chamfer** replaces its arc or chamfer. Dashed lines take a sharp corner only.
+
+Each extend and each corner is one step for **Undo**. Lines already in the note change at **Done**,
+as Dim's do; an arc or chamfer goes in as new lines.
 
 ### Snapping
 
@@ -206,7 +238,7 @@ Nothing goes into the note until you tap **Done**, which reads **Finalizing** wh
 The labels go in first, then all the new lines and circles together; the page shows a lasso box
 for a moment while they are placed. In the note, one Undo takes back all the new lines and circles;
 after that, Undo takes back one label at a time, then the page's scale note if ToScale wrote it,
-then the lines and circles Trim or Dim changed.
+then the lines and circles Trim, Extend, Corner or Dim changed.
 
 Trim never deletes a line that was already on the page before you opened ToScale: at **Done** it
 shortens it to its longest piece and rewrites its label, and draws the other pieces as new lines.
@@ -278,7 +310,10 @@ create a note or add a page.
   even if a line they meet moves), nor labels that aren't ToScale's.
 - ToScale draws straight lines and circles only (a door's swing is dotted), and the page must not
   be zoomed while you draw.
-- Trim cuts lines, not circles or doors, nor dashed lines that were already on the page.
+- Trim cuts lines, not circles or doors, nor dashed lines that were already on the page. Extend
+  and Corner change lines only, not doors or dashed lines already on the page.
+- Once **Done** has written a rounded corner, its arc is just short lines in the note: Corner can't
+  change it again in a later session (Undo in the note, or the eraser, takes it out).
 - **Select** can't delete anything that's already in the note (use the note's eraser), nor move,
   turn or flip dashed lines or doors that are (it can copy them, mirrored too). A circle's label already in the note stays
   where it is at **Done** even if something new is drawn through it.

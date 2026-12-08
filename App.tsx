@@ -20,8 +20,11 @@ import {
   dismissMessage,
   pickDraftScale,
   setArrayCount,
+  setCornerChamfer,
+  setCornerSize,
   setDimLength,
   setRotateAngle,
+  setTrimExtend,
   toggleMirrorFlip,
   setDraftUnit,
   setSelectCommand,
@@ -32,7 +35,7 @@ import {EMPTY_ENTRY, KEY_BACK, KEY_FT, entryText, pressKey} from './src/keypad';
 import {SCALE_PRESETS, customScale, scaleText} from './src/settings';
 import {settingsStore} from './src/settingsStore';
 import {BAR_TOP, TOOLBAR_LEFT} from './src/pageLayout';
-import {ArrayCard, CONVERTING, DimCard, DraftLabel, DraftState, DraftView, SelectCommand, Selection, store} from './src/store';
+import {ArrayCard, CONVERTING, CornerCard, DimCard, DraftLabel, DraftState, DraftView, SelectCommand, Selection, store} from './src/store';
 
 // The prompt card at 75% of 0.6.1's size (Matt, 2026-12-02): keys about 5 mm tall on the Nomad.
 const KEY_W = 72;
@@ -340,6 +343,39 @@ function RotateKeypadCard() {
   );
 }
 
+/**
+ * Corner's keypad (0.16.0), over the locked view once a corner is tapped (its two lines framed):
+ * Round's radius, or for Chamfer how far back along each line, in the session's units; 0 for a sharp
+ * corner. Set with nothing typed uses the size last set. A refusal says why on the info line.
+ */
+function CornerKeypadCard({corner}: {corner: CornerCard}) {
+  const [entry, setEntry] = useState(EMPTY_ENTRY);
+  const [error, setError] = useState<string | null>(null);
+  const press = (key: string) => {
+    setError(null);
+    setEntry(e => pressKey(e, key, corner.unit));
+  };
+  const set = () => {
+    setCornerSize(entry).then(why => setError(why));
+  };
+  const typed = entryText(entry, corner.unit);
+  const what = corner.chamfer ? 'Chamfer' : 'Radius';
+  return (
+    <View style={[styles.card, {width: CARD_W}]} onStartShouldSetResponder={keepTouch}>
+      <View style={styles.header}>
+        <Text style={[styles.display, !typed && styles.placeholder]} numberOfLines={1}>
+          {typed ? `${what} ${typed}` : corner.last ? `${what} ${corner.last}` : what}
+        </Text>
+        <CloseButton onPress={closeDraftCard} />
+      </View>
+      <Text style={[styles.info, error ? styles.error : null]} numberOfLines={1}>
+        {error || (corner.last ? 'Set uses it again; 0 for sharp' : corner.chamfer ? 'Back along each line; 0 for sharp' : '0 for a sharp corner')}
+      </Text>
+      <Keypad withFt={corner.unit === 'ftin'} onKey={press} onSet={set} />
+    </View>
+  );
+}
+
 function MessageCard({message}: {message: string}) {
   return (
     <View style={[styles.card, {width: CARD_W}]} onStartShouldSetResponder={keepTouch}>
@@ -374,6 +410,7 @@ const DRAFT_TOOLS: {tool: DraftTool; label: string; icon: number}[] = [
   {tool: 'measure', label: 'Measure', icon: require('./assets/tool-measure.png')},
   {tool: 'area', label: 'Area', icon: require('./assets/tool-area.png')},
   {tool: 'select', label: 'Select', icon: require('./assets/tool-select.png')},
+  {tool: 'corner', label: 'Corner', icon: require('./assets/tool-corner.png')},
 ];
 const TOOL_ICON_PX = 54;
 /**
@@ -408,16 +445,18 @@ const GEAR_ICON = require('./assets/tool-settings.png');
  * The native view, memoised on its props (the view, which changes only with the settings card; the
  * session's labels, which it draws until Done writes them, and the old labels it paints over; the
  * Polygon tool's side count; Select's selection, which it frames, and the command a drag carries
- * out; the lock; and fast e-ink), so the bar's counts never reach it. Locked while the settings card
+ * out (Corner's two lines, framed while its keypad is up); Trim's Extend; the lock; and fast
+ * e-ink), so the bar's counts never reach it. Locked while the settings card
  * is up, and once Done is tapped: lines drawn then would not be written. The e-ink service's fast
  * mode is off while the card is up, so it refreshes as the card always did.
  */
-const DraftCanvas = memo(function DraftCanvas(p: {v: DraftView; labels: DraftLabel[]; masks: DraftLabel[]; sides: number; sel: Selection; locked: boolean; fast: boolean}) {
-  const {v, labels, masks, sides, sel, locked, fast} = p;
+const DraftCanvas = memo(function DraftCanvas(p: {v: DraftView; labels: DraftLabel[]; masks: DraftLabel[]; sides: number; sel: Selection; extend: boolean; locked: boolean; fast: boolean}) {
+  const {v, labels, masks, sides, sel, extend, locked, fast} = p;
   return (
     <NativeDraftView
       style={StyleSheet.absoluteFill}
       locked={locked}
+      extend={extend}
       selSegs={sel.segs}
       selCircles={sel.circles}
       command={sel.command || ''}
@@ -540,6 +579,12 @@ function DraftSurface() {
   if (draft && draft.moves) {
     parts.push(`${draft.moves} moved`);
   }
+  if (draft && draft.extended) {
+    parts.push(`${draft.extended} extended`);
+  }
+  if (draft && draft.corners) {
+    parts.push(plural(draft.corners, 'corner'));
+  }
   if (draft && draft.areas) {
     parts.push(plural(draft.areas, 'area'));
   }
@@ -553,18 +598,32 @@ function DraftSurface() {
   const sel = draft && draft.tool === 'select' ? draft.sel : null;
   const picking = !!(sel && sel.count && !sel.command);
   const armed = sel && sel.count && sel.command ? sel.command : null;
+  // Extend and Corner say what to tap in place of the counts (0.16.0).
+  const how = !v || !draft ? null : draft.tool === 'trim' && draft.extend ? "Tap near a line's end to extend it" : draft.tool === 'corner' ? 'Tap where two lines meet, or would' : null;
   const r = PixelRatio.get();
   // The toolbar under the native view, which draws the tool frame over it and takes its taps.
   return (
     <View style={styles.draftRoot}>
       <DraftToolbar />
       {v && draft ? (
-        <DraftCanvas v={v} labels={draft.labels} masks={draft.masks} sides={settings.draftSides} sel={draft.sel} locked={finalizing || !!card} fast={!card} />
+        <DraftCanvas v={v} labels={draft.labels} masks={draft.masks} sides={settings.draftSides} sel={draft.sel} extend={draft.extend} locked={finalizing || !!card} fast={!card} />
       ) : null}
       <View style={[styles.draftBar, {top: BAR_TOP / r, height: (SCREEN_H - BAR_TOP) / r}]}>
         <BarButton label={finalizing ? 'Finalizing' : 'Done'} on onPress={closeDraft} />
         <BarButton label={settings.draftLabels ? 'Labels on' : 'Labels off'} onPress={finalizing ? noop : toggleDraftLabels} />
         {draft && draft.tool === 'polygon' ? <BarButton label={`${settings.draftSides} sides`} onPress={finalizing ? noop : cycleDraftSides} /> : null}
+        {draft && draft.tool === 'trim' ? (
+          <>
+            <BarButton label="Trim" narrow on={!draft.extend} onPress={finalizing ? noop : () => setTrimExtend(false)} />
+            <BarButton label="Extend" narrow on={draft.extend} onPress={finalizing ? noop : () => setTrimExtend(true)} />
+          </>
+        ) : null}
+        {draft && draft.tool === 'corner' ? (
+          <>
+            <BarButton label="Round" narrow on={!draft.chamfer} onPress={finalizing ? noop : () => setCornerChamfer(false)} />
+            <BarButton label="Chamfer" narrow on={draft.chamfer} onPress={finalizing ? noop : () => setCornerChamfer(true)} />
+          </>
+        ) : null}
         {picking ? (
           <>
             {(['move', 'copy', 'array', 'mirror', 'rotate'] as SelectCommand[]).map(c => (
@@ -580,11 +639,18 @@ function DraftSurface() {
         ) : null}
         {picking ? null : (
           <Text style={styles.barInfo} numberOfLines={1}>
-            {sel && v ? selectText(sel) : parts.join(' · ')}
+            {sel && v ? selectText(sel) : how || parts.join(' · ')}
           </Text>
         )}
       </View>
-      {card && v && card.card === 'rotate' && card.rotate ? (
+      {card && v && card.card === 'corner' && card.corner ? (
+        // Corner's keypad on the half of the page away from the corner.
+        <Pressable
+          style={[styles.cardLayer, card.corner.top ? styles.atTop : styles.atBottom, {paddingVertical: DIM_CARD_INSET, paddingRight: (SCREEN_W - TOOLBAR_LEFT) / r, paddingBottom: (SCREEN_H - BAR_TOP) / r + DIM_CARD_INSET}]}
+          onPress={closeDraftCard}>
+          <CornerKeypadCard corner={card.corner} />
+        </Pressable>
+      ) : card && v && card.card === 'rotate' && card.rotate ? (
         // Rotate's keypad on the half of the page away from the selection.
         <Pressable
           style={[styles.cardLayer, card.rotate.top ? styles.atTop : styles.atBottom, {paddingVertical: DIM_CARD_INSET, paddingRight: (SCREEN_W - TOOLBAR_LEFT) / r, paddingBottom: (SCREEN_H - BAR_TOP) / r + DIM_CARD_INSET}]}

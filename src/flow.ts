@@ -11,20 +11,21 @@ import {CircleChange, DimEdit, DimLine, DimWorld, LineChange, editCollapses, edi
 import {DASH_INK_PX, DraftTool, Pen, arcDots, dashLayout, dashPen, dashSegs, doors, draftStep, dropDots, joinDashes, leafPen, notePen, segsOf, toolNamed} from './draft';
 import {PageText, Seg, clearOf, findSeg, inkHits, inkPx, matchLabels, spotFor} from './drawing';
 import {Point, Unit, distance, fromMm, lengthToPx, pxPerMm, pxToLength, toMm} from './geometry';
-import {Entry, entryValue} from './keypad';
+import {Entry, entryText, entryValue} from './keypad';
 import {PageLine, circlesNear, findLine, selectCircle, selectLine, setCircle, setLinePoints} from './lineOps';
 import {errorText, log} from './log';
 import {KnownLabel, PageCircle, PageDrawing, convertLabels, insertLabel, readDrawing, rewriteLabel, sameSpot} from './labelOps';
 import {ExactLabel, LABEL_H, LabelBox, LabelKind, LabelSide, convertExact, entryKind, labelText, labelWidth, leaderSpots, parseLabel, placeLabelClear, refitLabel} from './labels';
 import {AreaCircle, AreaSeg, AreaShape, areaKind, areaText, insideRing, labelPoints, shapeAt, tidyArea} from './area';
 import {Pickable, Place, boxOf, mirrorIn, pickAt, pickInside, placeRect, shapeWithin, shiftBy, sideAfter, toggle, turnAbout, union} from './select';
+import {Corner, cornerAt, endNear, extendEnd, makeCorner, tidyLength} from './modify';
 import {BAR_TOP, TOOLBAR_LEFT} from './pageLayout';
 import type {Rect} from './pageLayout';
 import {insertScaleNote, pageIsEmpty, readPageScale, rewriteScaleNote} from './pageScale';
 import {NO_PERMISSION, permissionGate} from './permissions';
 import {nextSides} from './settings';
 import {getSettings, loadSettings, updateSettings} from './settingsStore';
-import {CONVERTING, DraftLabel, DraftState, NO_SELECTION, ScaleLock, SelectCommand, store} from './store';
+import {CONVERTING, DraftLabel, DraftState, NO_SELECTION, ScaleLock, SelectCommand, Selection, store} from './store';
 import {Ink, inkGeometry, inkPoints, makeSticker, placeSticker} from './sticker';
 
 /**
@@ -195,7 +196,10 @@ export function closeDraftCard() {
   dimTarget = null;
   arraySpacing = null;
   rotatePivot = null;
-  store.set({draft: {...bar, card: null, dim: null, array: null, rotate: null}});
+  cornerPick = null;
+  // Corner framed its two lines while its keypad was up.
+  const sel = bar.card === 'corner' ? NO_SELECTION : bar.sel;
+  store.set({draft: {...bar, card: null, dim: null, array: null, rotate: null, corner: null, sel}});
   log('draft.card', {card: null, was: bar.card, scaleN: draft && draft.scaleN, unit: draft && draft.unit});
 }
 
@@ -392,12 +396,17 @@ const freshBar = (tool: DraftTool): DraftState => ({
   dim: null,
   array: null,
   rotate: null,
+  corner: null,
   flip: false,
+  extend: false,
+  chamfer: false,
   noted: false,
   scaleLock: null,
   convert: null,
   sel: NO_SELECTION,
   moves: 0,
+  extended: 0,
+  corners: 0,
 });
 
 /**
@@ -573,7 +582,18 @@ function pageSeg(l: Seg, d: PageDrawing, leaves: Set<Seg>, penNow: Pen): PageSeg
  * too: settleLabels), and the page's lines and circles it first took out (indices into
  * DraftSession.segs and .circles).
  */
-type DraftStep = {id: number; added: DraftLine[]; removed: DraftLine[]; cutPages: number[]; cutCircles: number[]; dim?: boolean; trim?: boolean; moved?: boolean};
+type DraftStep = {
+  id: number;
+  added: DraftLine[];
+  removed: DraftLine[];
+  cutPages: number[];
+  cutCircles: number[];
+  dim?: boolean;
+  trim?: boolean;
+  moved?: boolean;
+  extended?: boolean;
+  corner?: boolean;
+};
 
 /**
  * Adds what settleLabels did to `step`, which it followed: a label the step put in itself and
@@ -1712,25 +1732,39 @@ function dimWas(s: DraftSession, key: string): DimWas | null {
 type DimTyped = {t: DimTarget; text: string; typedMm: number};
 
 /**
- * Puts a Dim, or with no `dim` a Select Move, Rotate or flip (0.14.0, 0.15.0), into the session and Draft's view, as one
- * Undo step: what it changes comes out (a page line or circle is painted over until Done changes it
+ * What else an applyDim does: a Select command's area labels (`carry`), which go with their shapes
+ * where `place` puts them; new lines (`extra`, unlabelled, each in its pen: Corner's arc or
+ * chamfer) and session lines taken out (`drop`: the arc or chamfer a corner made again replaces);
+ * and with no Dim, what it is (`as`, a Select command by default) for the bar and the log.
+ */
+type DimMore = {
+  carry?: DraftLine[];
+  place?: Place;
+  extra?: {a: Point; b: Point; pen: Pen}[];
+  drop?: DraftLine[];
+  as?: 'select' | 'extend' | 'corner';
+};
+
+/**
+ * Puts a Dim, or with no `dim` a Select Move, Rotate or flip (0.14.0, 0.15.0), an Extend or a
+ * Corner (0.16.0), into the session and Draft's view, as one Undo step: what it changes comes out (a page line or circle is painted over until Done changes it
  * in the note), and each comes back where it now goes, in its own pen and look (a dashed line
  * dashed afresh, a door with its swing). Labels: a line that only moved keeps its label, moved with
  * it (for a Move, only where that's clear; else placed again beside it); the label tapped (and a
  * polygon's) reads `dim.text`; a line that stretched reads its new length, in its label's kind,
  * worked from the typed length when it stretched alongside the line tapped, so a rectangle's sides
- * read alike. A Select command's area labels (`carry`) go with their shapes, where `place` puts them
- * (a line it turns is labelled again). Returns the lines put in, or null, with nothing changed, if
- * the view refused it.
+ * read alike (else tidied to whole steps as a line drawn is: tidyLength). A Select command's area
+ * labels go with their shapes (a line it turns is labelled again). Returns the lines put in, or
+ * null, with nothing changed, if the view refused it.
  */
 async function applyDim(
   s: DraftSession,
   edit: DimEdit,
   leads: {shift: Map<string, Point>; keys: Set<string>},
   dim: DimTyped | null,
-  carry: DraftLine[] = [],
-  place: Place = shiftBy({x: 0, y: 0}),
+  more: DimMore = {},
 ): Promise<DraftLine[] | null> {
+  const {carry = [], place = shiftBy({x: 0, y: 0}), extra = [], drop = [], as = 'select'} = more;
   const items: (LineChange | CircleChange)[] = [...edit.lines, ...edit.circles];
   const was = items.map(c => dimWas(s, c.key));
   if (was.some(w => !w)) {
@@ -1760,6 +1794,10 @@ async function applyDim(
         untake(s, lb.rect);
       }
     }
+  }
+  for (const L of drop) {
+    forget(s, L);
+    removed.push(L);
   }
   const dotPen = dashPen(s.pen);
   const added: DraftLine[] = [];
@@ -1801,6 +1839,14 @@ async function applyDim(
     s.marks.push(...L.marks);
     added.push(L);
   });
+  for (const x of extra) {
+    const nid = s.nextId++;
+    const marks: Seg[] = [{start: x.a, end: x.b, w: inkPx(x.pen.width)}];
+    const value = pxToLength(distance(x.a, x.b), s.unit, s.scaleN, k);
+    added.push({id: nid, a: x.a, b: x.b, value, tool: 'corner', ink: [{seg: {start: x.a, end: x.b}, pen: x.pen}], label: null, box: null, marks, page: -1, pageCircle: -1});
+    native.push({id: nid, from: -1, x0: x.a.x, y0: x.a.y, x1: x.b.x, y1: x.b.y, dashes: null, arc: null, shut: null, page: -1, w: ownW(s, x.pen)});
+    s.marks.push(...marks);
+  }
   // The area labels going with their shapes give up their spots first, for the lines' labels.
   carry.forEach(A => untake(s, (A.box as LabelBox).rect));
   // Labels once all the new ink is in the marks, so none sits on a line that just moved there;
@@ -1845,15 +1891,16 @@ async function applyDim(
         return;
       }
     }
-    if (c.how !== 'stretched' || !dim) {
+    if (c.how !== 'stretched') {
       // A turned line's label goes on the side it turned to (sideAfter).
       const side = !w.box ? undefined : dim || place.by ? w.box.side : sideAfter(w.box.rect, place, L.a, L.b);
       labelLine(s, L, c.how === 'moved' || !dim ? w.label : dim.text, side);
       return;
     }
-    // Stretched: alongside the line tapped and by as much, it changed by what the typed length did.
+    // Stretched (by a Dim, an Extend or a Corner): it reads its new length. Alongside the line a
+    // Dim tapped and by as much, it changed by what the typed length did.
     let along = false;
-    if (T >= 0 && i !== T && 'a' in c) {
+    if (dim && T >= 0 && i !== T && 'a' in c) {
       const tw = olds[T];
       const tc = items[T] as LineChange;
       const tl = lenOf(tw.a, tw.b);
@@ -1864,8 +1911,13 @@ async function applyDim(
     const circle = w.label.startsWith('Ø');
     const parsed = parseLabel(circle ? w.label.slice(1) : w.label);
     const kind: LabelKind = parsed ? parsed.kind : s.unit === 'mm' ? 'mm' : 'ftin';
-    const px = 'a' in c ? lenOf(c.a, c.b) : 2 * c.r;
-    const mm = parsed && along ? parsed.mm + dim.typedMm - dim.t.mm : (px / k) * s.scaleN;
+    const u: Unit = kind === 'mm' ? 'mm' : 'ftin';
+    const stepPx = lengthToPx(draftStep(u, s.scaleN, k), u, s.scaleN, k);
+    // An Extend's or a Corner's line reads its label changed by as much as the line did: one read
+    // back from the note a pixel or two long, 17mm, cut 3 mm reads 14mm, not 14.14mm.
+    const by = parsed && !dim && 'a' in c ? (parsed.mm / s.scaleN) * k + lenOf(c.a, c.b) - lenOf(w.a, w.b) : undefined;
+    const px = 'a' in c ? tidyLength(c.a, c.b, stepPx, by) : 2 * c.r;
+    const mm = parsed && along && dim ? parsed.mm + dim.typedMm - dim.t.mm : (px / k) * s.scaleN;
     const now = labelText(fromMm(mm, kind === 'mm' ? 'mm' : 'ftin'), kind);
     labelLine(s, L, circle ? `Ø${now}` : now, w.box ? w.box.side : undefined);
   });
@@ -1876,7 +1928,7 @@ async function applyDim(
     retake(s, cutP, cutC);
     crossed.forEach(L => s.taken.push((L.box as LabelBox).rect));
     carry.forEach(A => s.taken.push((A.box as LabelBox).rect));
-    log(dim ? 'draft.dim.refused' : 'draft.select.refused', {id, keys: items.map(c => c.key)});
+    log(dim ? 'draft.dim.refused' : as === 'select' ? 'draft.select.refused' : `draft.${as}.refused`, {id, keys: items.map(c => c.key)});
     return null;
   }
   s.drawn.push(...added);
@@ -1906,7 +1958,9 @@ async function applyDim(
     cutPages: cutP,
     cutCircles: cutC,
     dim: dim ? true : undefined,
-    moved: dim ? undefined : true,
+    moved: !dim && as === 'select' ? true : undefined,
+    extended: !dim && as === 'extend' ? true : undefined,
+    corner: !dim && as === 'corner' ? true : undefined,
   };
   s.steps.push(step);
   const settled = settleLabels(
@@ -1919,14 +1973,16 @@ async function applyDim(
   s.version++;
   showSession(s);
   buildSticker(s);
-  log(dim ? 'draft.dim' : 'draft.select.move', {
+  log(dim ? 'draft.dim' : as === 'select' ? 'draft.select.move' : `draft.${as}`, {
     id,
     target: dim ? dim.t.key : undefined,
     from: dim ? dim.t.text : undefined,
     to: dim ? dim.text : undefined,
-    by: dim ? undefined : place.by,
+    by: dim || as !== 'select' ? undefined : place.by,
     kind: edit.kind,
     changes: items.map((c, i) => ({key: c.key, how: c.how, id: added[i].id, ...('a' in c ? {a: c.a, b: c.b} : {c: c.c, r: c.r}), label: added[i].label})),
+    added: extra.length ? added.slice(items.length).map(L => [L.a.x, L.a.y, L.b.x, L.b.y]) : undefined,
+    dropped: drop.length ? drop.map(L => L.id) : undefined,
     areas: carried.map(L => L.label),
     cutPages: cutP,
     cutCircles: cutC,
@@ -1978,10 +2034,12 @@ function showSession(s: DraftSession) {
     const trims = s.steps.filter(x => x.trim).length;
     const dims = s.steps.filter(x => x.dim).length;
     const moves = s.steps.filter(x => x.moved).length;
+    const extended = s.steps.filter(x => x.extended).length;
+    const corners = s.steps.filter(x => x.corner).length;
     const areas = s.drawn.filter(L => L.area && !asOnPage(L)).length;
     const mine = s.drawn.filter(L => L.page < 0 && L.pageCircle < 0 && !L.area);
     const circles = mine.filter(L => L.ink.length === 1 && L.ink[0].circle).length;
-    store.set({draft: {...bar, lines: mine.length - circles, circles, trims, dims, moves, areas, failed: s.failed, labels, masks, scaleLock: scaleLock(s)}});
+    store.set({draft: {...bar, lines: mine.length - circles, circles, trims, dims, moves, extended, corners, areas, failed: s.failed, labels, masks, scaleLock: scaleLock(s)}});
   }
 }
 
@@ -2426,7 +2484,7 @@ async function placeSelection(s: DraftSession, place: Place, fixed: string): Pro
     return "That won't fit on the page";
   }
   const carry = selAreas(s, selInk(s, s.sel)).filter(A => onArea(placeRect((A.box as LabelBox).rect, place)));
-  const added = await applyDim(s, edit, leads, null, carry, place);
+  const added = await applyDim(s, edit, leads, null, {carry, place});
   if (!added) {
     return "Couldn't change the drawing";
   }
@@ -2923,6 +2981,212 @@ export async function deleteSelection() {
   } finally {
     editing = false;
   }
+}
+
+// ---------- Extend and Corner (0.16.0) ----------
+
+/** Extend takes the line within this many px of the tap. */
+const EXTEND_HIT_PX = 24;
+/** Corner takes two lines within CORNER_REACH_PX of the tap that meet (or would) within CORNER_HIT_PX of it. */
+const CORNER_HIT_PX = 40;
+const CORNER_REACH_PX = 100;
+
+/** No circle's leader follows an Extend's or a Corner's lines. */
+const noLeads = () => ({shift: new Map<string, Point>(), keys: new Set<string>()});
+
+const sameP = (p: Point, q: Point) => p.x === q.x && p.y === q.y;
+
+/**
+ * A tap with Trim's Extend (index.js listens for DraftView's "ToScaleDraftExtend"): the end of the
+ * line nearest the tap goes on to the first line or circle ahead of it (modify.ts extendEnd), and
+ * its label reads its new length, as one Undo step; a line in the note changes at Done, as Dim's
+ * do. Else a hint by the pen.
+ */
+export async function onDraftExtend(e: any) {
+  const s = draft;
+  const bar = store.get().draft;
+  if (!s || !e || !bar || !bar.view || bar.card || bar.finalizing || editing) {
+    return;
+  }
+  const p = {x: Number(e.x), y: Number(e.y)};
+  const hint = (text: string, why: string) => {
+    if (DraftNative) {
+      DraftNative.hint(text, p.x, p.y);
+    }
+    log('draft.extend.miss', {p, why});
+  };
+  const world = dimWorld(s);
+  const hit = endNear(world.lines, p, EXTEND_HIT_PX);
+  if (!hit) {
+    return hint("Tap near a line's end to extend it", 'no line');
+  }
+  const L = hit.line;
+  if (L.door || L.fixed) {
+    return hint(L.door ? "Doors can't be extended" : "Dashed lines and doors in the note can't be extended yet", L.key);
+  }
+  const walls = {lines: world.lines.filter(M => M.key !== L.key), circles: world.circles};
+  const to = extendEnd(L.a, L.b, hit.b, walls);
+  if (!to) {
+    return hint('Nothing ahead to extend it to', L.key);
+  }
+  const edit: DimEdit = {kind: 'line', lines: [{key: L.key, a: hit.b ? L.a : to, b: hit.b ? to : L.b, how: 'stretched'}], circles: []};
+  if (!editFits(edit, TOOLBAR_LEFT, BAR_TOP)) {
+    return hint("That won't fit on the page", L.key);
+  }
+  editing = true;
+  try {
+    await applyDim(s, edit, noLeads(), null, {as: 'extend'});
+  } catch (err) {
+    log('draft.extend.throw', errorText(err));
+  } finally {
+    editing = false;
+  }
+}
+
+/** The bar's Trim | Extend, while Trim is the tool: what a tap does, for this session. */
+export function setTrimExtend(extend: boolean) {
+  const bar = store.get().draft;
+  if (!bar || bar.finalizing || bar.card || bar.extend === extend) {
+    return;
+  }
+  store.set({draft: {...bar, extend}});
+  log('draft.trim.mode', {extend});
+}
+
+/** The corner Corner's keypad is open for. */
+let cornerPick: Corner | null = null;
+/** The size last set for a corner, and its keypad's units: Set with nothing typed uses it again. */
+let cornerLast: {entry: Entry; unit: Unit} | null = null;
+
+/**
+ * A tap with Corner (index.js listens for DraftView's "ToScaleDraftCorner"): the two lines that meet
+ * there, or would if extended (modify.ts cornerAt), framed, and the keypad for the radius (Round)
+ * or how far back (Chamfer), on the half of the page away from the corner; else a hint by the pen.
+ */
+export function onDraftCorner(e: any) {
+  const s = draft;
+  const bar = store.get().draft;
+  if (!s || !e || !bar || !bar.view || bar.card || bar.finalizing || editing) {
+    return;
+  }
+  const p = {x: Number(e.x), y: Number(e.y)};
+  // Not an arc's chords or a chamfer this session made: tapped again, a corner finds its two lines.
+  const own = new Set(s.drawn.filter(L => L.tool === 'corner').map(L => `k${L.id}`));
+  const lines = dimWorld(s).lines.filter(L => !L.door && !L.fixed && !own.has(L.key));
+  const k = cornerAt(lines, p, CORNER_HIT_PX, CORNER_REACH_PX);
+  if (!k) {
+    if (DraftNative) {
+      DraftNative.hint('Tap where two lines meet', p.x, p.y);
+    }
+    log('draft.corner.miss', {p});
+    return;
+  }
+  cornerPick = k;
+  const last = cornerLast && cornerLast.unit === s.unit ? entryText(cornerLast.entry, s.unit) : null;
+  const frame: Selection = {count: 0, segs: [k.first.line, k.second.line].flatMap(L => [L.a.x, L.a.y, L.b.x, L.b.y]), circles: [], command: null};
+  store.set({draft: {...bar, card: 'corner', corner: {chamfer: bar.chamfer, unit: s.unit, last, top: k.at.y > BAR_TOP / 2}, sel: frame}});
+  log('draft.corner.open', {p, at: k.at, lines: [k.first.line.key, k.second.line.key], keep: [k.first.far, k.second.far]});
+}
+
+/**
+ * Corner's keypad's Set: the corner made (modify.ts makeCorner), sharp for 0, as one Undo step: its
+ * lines cut or extended to it, their labels reading their new lengths, and Round's arc or Chamfer's
+ * line in their pen (the note's if theirs differ), unlabelled. Nothing typed: the size last set.
+ * Returns why it can't, or null once the view has it and the card is closed.
+ */
+export async function setCornerSize(entry: Entry): Promise<string | null> {
+  const s = draft;
+  const k = cornerPick;
+  const bar = store.get().draft;
+  if (!s || !k || !bar || !bar.corner) {
+    return 'Draft is closed';
+  }
+  if (editing) {
+    return null;
+  }
+  const {unit, chamfer} = bar.corner;
+  const typed = entry.ft !== null || entry.rest !== '' ? entry : cornerLast && cornerLast.unit === unit ? cornerLast.entry : entry;
+  const v = entryValue(typed, unit);
+  if (!v.ok && v.reason !== 'zero') {
+    return v.reason === 'empty' ? (chamfer ? 'Type how far back, or 0' : 'Type a radius, or 0') : 'Not a length';
+  }
+  const size = v.ok ? lengthToPx(v.value, unit, s.scaleN, pxPerMm(s.width)) : 0;
+  const was = [k.first, k.second].map(sd => dimWas(s, sd.line.key));
+  if (was.some(w => !w)) {
+    return "Couldn't change the drawing";
+  }
+  const [w1, w2] = was as DimWas[];
+  if (size > 0 && (w1.tool === 'dashed' || w2.tool === 'dashed')) {
+    return 'Dashed lines take a sharp corner only';
+  }
+  // A corner made here before (its arc or chamfer joins the two lines' ends) goes: this one replaces it.
+  const ends = [k.first, k.second].map(sd => (sd.keepsA ? sd.line.b : sd.line.a));
+  const drop = cornerBetween(s, ends[0], ends[1]);
+  const made = makeCorner(k, {chamfer, size});
+  if (made === 'meets') {
+    return 'They meet there already';
+  }
+  if (made === 'big') {
+    return chamfer ? 'Too far back for these lines' : 'Too big a radius for these lines';
+  }
+  const same = (q: {a: Point; b: Point}, L: DraftLine) => (sameP(q.a, L.a) && sameP(q.b, L.b)) || (sameP(q.a, L.b) && sameP(q.b, L.a));
+  if (!made.lines.length && made.added.length === drop.length && made.added.every(q => drop.some(L => same(q, L)))) {
+    return 'That corner is made already';
+  }
+  const edit: DimEdit = {kind: 'line', lines: made.lines.map(c => ({...c, how: 'stretched'})), circles: []};
+  const all: DimEdit = {...edit, lines: [...edit.lines, ...made.added.map((q, i) => ({key: `x${i}`, a: q.a, b: q.b, how: 'moved' as const}))]};
+  if (!editFits(all, TOOLBAR_LEFT, BAR_TOP)) {
+    return "That won't fit on the page";
+  }
+  const samePen = w1.pen.type === w2.pen.type && w1.pen.width === w2.pen.width && w1.pen.color === w2.pen.color;
+  const pen = samePen ? w1.pen : s.pen;
+  editing = true;
+  let done = false;
+  try {
+    done = !!(await applyDim(s, edit, noLeads(), null, {as: 'corner', extra: made.added.map(q => ({...q, pen})), drop}));
+  } catch (err) {
+    log('draft.corner.throw', errorText(err));
+  } finally {
+    editing = false;
+  }
+  if (!done) {
+    return "Couldn't change the drawing";
+  }
+  cornerLast = {entry: typed, unit};
+  closeDraftCard();
+  return null;
+}
+
+/**
+ * The arc or chamfer a corner made this session between the ends `p` and `q`: Corner's lines, end to
+ * end (within a pixel) from one to the other; none if they don't join them.
+ */
+function cornerBetween(s: DraftSession, p: Point, q: Point): DraftLine[] {
+  const pool = s.drawn.filter(L => L.tool === 'corner');
+  const chain: DraftLine[] = [];
+  let at = p;
+  while (chain.length <= pool.length) {
+    if (chain.length && distance(at, q) <= 1) {
+      return chain;
+    }
+    const next = pool.find(L => !chain.includes(L) && (distance(L.a, at) <= 1 || distance(L.b, at) <= 1));
+    if (!next) {
+      return [];
+    }
+    chain.push(next);
+    at = distance(next.a, at) <= 1 ? next.b : next.a;
+  }
+  return [];
+}
+
+/** The bar's Round | Chamfer, while Corner is the tool: what its keypad's size makes, for this session. */
+export function setCornerChamfer(chamfer: boolean) {
+  const bar = store.get().draft;
+  if (!bar || bar.finalizing || bar.card || bar.chamfer === chamfer) {
+    return;
+  }
+  store.set({draft: {...bar, chamfer}});
+  log('draft.corner.mode', {chamfer});
 }
 
 /**

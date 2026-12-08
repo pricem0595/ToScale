@@ -101,10 +101,10 @@ export function draftGeometry(a: Point, b: Point, pen: Pen) {
 
 /**
  * Draft's toolbar tools, as DraftView.kt's TOOL_NAMES: solid lines, dashed ones (overhangs),
- * rectangles, regular polygons, circles, doors (entryways), Offset, Trim, Dim, Measure, Area and
- * Select (0.14.0).
+ * rectangles, regular polygons, circles, doors (entryways), Offset, Trim, Dim, Measure, Area,
+ * Select (0.14.0) and Corner (0.16.0).
  */
-export const DRAFT_TOOLS = ['line', 'dashed', 'rect', 'polygon', 'circle', 'door', 'offset', 'trim', 'dim', 'measure', 'area', 'select'] as const;
+export const DRAFT_TOOLS = ['line', 'dashed', 'rect', 'polygon', 'circle', 'door', 'offset', 'trim', 'dim', 'measure', 'area', 'select', 'corner'] as const;
 export type DraftTool = (typeof DRAFT_TOOLS)[number];
 
 /** The tool named in DraftView's tool event, Line if it's none of them. */

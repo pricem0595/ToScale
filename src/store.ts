@@ -34,9 +34,16 @@ export type DraftLabel = {id: number; text: string; left: number; top: number; r
 /**
  * The card over Draft's view: its settings card (0.12.0), 'start' when it opened by itself, on a
  * page with no scale note, or 'gear' from the toolbar's gear; 'dim', Dim's keypad (0.13.0);
- * 'array', Array's count (0.14.1); or 'rotate', Rotate's angle (0.15.0).
+ * 'array', Array's count (0.14.1); 'rotate', Rotate's angle (0.15.0); or 'corner', Corner's radius
+ * or chamfer (0.16.0).
  */
-export type DraftCard = 'start' | 'gear' | 'dim' | 'array' | 'rotate';
+export type DraftCard = 'start' | 'gear' | 'dim' | 'array' | 'rotate' | 'corner';
+/**
+ * Corner's keypad: whether it's for a chamfer (how far back along each line) or Round's radius; its
+ * units (the session's); the size last set, as the keypad showed it, which Set uses again with
+ * nothing typed, or null; and whether the card goes at the top, away from the corner.
+ */
+export type CornerCard = {chamfer: boolean; unit: Unit; last: string | null; top: boolean};
 
 /** Rotate's keypad: whether the card goes at the top, away from the selection. */
 export type RotateCard = {top: boolean};
@@ -96,6 +103,9 @@ export type DraftState = {
   areas: number;
   /** Select's moves. */
   moves: number;
+  /** Lines Trim's Extend extended, and corners Corner made (0.16.0). */
+  extended: number;
+  corners: number;
   failed: number;
   labels: DraftLabel[];
   masks: DraftLabel[];
@@ -109,8 +119,14 @@ export type DraftState = {
   array: ArrayCard | null;
   /** Rotate's keypad, while card is 'rotate'. */
   rotate: RotateCard | null;
+  /** Corner's keypad, while card is 'corner'. */
+  corner: CornerCard | null;
   /** Mirror flips the selection in place, rather than making a mirrored copy (the bar's toggle). */
   flip: boolean;
+  /** Trim extends lines instead (the bar's Trim | Extend). */
+  extend: boolean;
+  /** Corner chamfers instead of rounding (the bar's Round | Chamfer). */
+  chamfer: boolean;
   /** The page had a scale note when Draft opened. */
   noted: boolean;
   scaleLock: ScaleLock;

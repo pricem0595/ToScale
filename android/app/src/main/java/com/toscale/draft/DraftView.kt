@@ -37,7 +37,9 @@ import kotlin.math.sin
  * (45°) or back onto the line itself (135°) ([arcDots]). With [TRIM] a tap on a line takes out the
  * part of it between the nearest places either side where other lines cross it or end on it, or
  * doors shut on it ([trimAt]): a line of this session is split here, and a line already on the page
- * is painted over where it goes until Done changes it ([pageSegs], [segW]). [RECT], [POLYGON] and
+ * is painted over where it goes until Done changes it ([pageSegs], [segW]); with [extend] on (0.16.0)
+ * a tap goes to JS instead ("ToScaleDraftExtend"), which extends the line there to the next one ahead
+ * and gives back the edit ([applyEdit]). [RECT], [POLYGON] and
  * [CIRCLE] draw a rectangle corner to corner, a regular polygon from its centre to a corner ([sides]
  * of them), and a circle from its centre, sized in whole length steps; the shapes' sides are lines
  * like any other. With [OFFSET] a press on a line or circle and a drag makes a parallel copy a whole
@@ -53,8 +55,10 @@ import kotlin.math.sin
  * where it goes, snapped as a line is, carries it out (for Array, 0.14.1, it is the spacing, and JS
  * asks how many; for Mirror, 0.15.0, the line it mirrors across), its ghost following the pen, and
  * JS gives back the edit ([applyEdit]). With Rotate armed, a tap is the point to turn about, snapped
- * as a line's start is (JS asks the angle). Ends and corners snap to lines' ends, midpoints and crossings
- * ([snapAt]). It also takes the taps on
+ * as a line's start is (JS asks the angle). With [CORNER] (0.16.0) a tap goes to JS
+ * ("ToScaleDraftCorner"), which frames the two lines that meet there ([selSegs]), asks the radius or
+ * chamfer, and gives back the edit ([applyEdit]). Ends and corners snap to lines' ends, midpoints and
+ * crossings ([snapAt]). It also takes the taps on
  * Draft's toolbar, whose icons React Native draws under it ([toolRects]), and frames the tool in
  * use; on its Undo button ([undoRect]), which takes the last line or trim back ([undo]); and on its
  * gear ([gearRect]), which asks JS for the settings card.
@@ -225,6 +229,9 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
 
     /** What a drag with Select does, armed in JS's bar: "move", "copy", or "" (a drag boxes). */
     var command = ""
+
+    /** Trim extends lines instead (0.16.0, the bar's Trim | Extend): its taps go to JS. */
+    var extend = false
 
     /** The tool in use, an index into [TOOL_NAMES]: [LINE], [DASHED], [DOOR] or [TRIM]. */
     private var tool = LINE
@@ -590,12 +597,21 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                     invalidate()
                     return true
                 }
-                if (tool == DIM || tool == AREA) {
-                    // JS finds the label (Dim) or the shape (Area) under the pen, or calls [hint].
+                if (tool == DIM || tool == AREA || tool == CORNER || (tool == TRIM && extend)) {
+                    // JS finds the label (Dim), the shape (Area), the line to extend (Trim's Extend)
+                    // or the corner (Corner) under the pen, or calls [hint].
                     val map = Arguments.createMap()
                     map.putDouble("x", sx)
                     map.putDouble("y", sy)
-                    emit(if (tool == DIM) DIM_EVENT else AREA_EVENT, map)
+                    emit(
+                        when (tool) {
+                            DIM -> DIM_EVENT
+                            AREA -> AREA_EVENT
+                            CORNER -> CORNER_EVENT
+                            else -> EXTEND_EVENT
+                        },
+                        map,
+                    )
                     return true
                 }
                 if (tool == TRIM) {
@@ -2310,7 +2326,8 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
             if (measuring && endSnapped) drawMark(canvas, if (endMark >= 0) endMark else SNAP_END, bx, by)
             drawLive(canvas, measureText, bx, by)
         }
-        if (tool == SELECT) drawSelection(canvas, ox, oy)
+        // Select's selection, or the two lines Corner's keypad is open for.
+        if (tool == SELECT || tool == CORNER) drawSelection(canvas, ox, oy)
         if (!active) return
         if (shapeTool >= 0) {
             drawShape(canvas, ox, oy)
@@ -2509,12 +2526,15 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         const val MEASURE_EVENT = "ToScaleDraftMeasure"
         const val AREA_EVENT = "ToScaleDraftArea"
         const val SELECT_EVENT = "ToScaleDraftSelect"
+        const val EXTEND_EVENT = "ToScaleDraftExtend"
+        const val CORNER_EVENT = "ToScaleDraftCorner"
         private const val TAG = "ToScaleDraft"
         private const val MM_PER_IN = 25.4
 
         /**
          * The toolbar's tools ([tool]), top down: solid lines, dashed ones (overhangs), rectangles,
-         * regular polygons, circles, doors (entryways), Offset, Trim, Dim, Measure, Area and Select.
+         * regular polygons, circles, doors (entryways), Offset, Trim, Dim, Measure, Area, Select and
+         * Corner.
          * Their names are draft.ts's DraftTool.
          */
         const val LINE = 0
@@ -2529,7 +2549,8 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
         const val MEASURE = 9
         const val AREA = 10
         const val SELECT = 11
-        val TOOL_NAMES = arrayOf("line", "dashed", "rect", "polygon", "circle", "door", "offset", "trim", "dim", "measure", "area", "select")
+        const val CORNER = 12
+        val TOOL_NAMES = arrayOf("line", "dashed", "rect", "polygon", "circle", "door", "offset", "trim", "dim", "measure", "area", "select", "corner")
 
         /** How far out from a selected line or circle Select's dotted frame runs, in px. */
         private const val HALO_PX = 9f

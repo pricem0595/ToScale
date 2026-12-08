@@ -143,6 +143,11 @@ class DraftViewManager : SimpleViewManager<DraftView>() {
         view.command = value ?: ""
     }
 
+    @ReactProp(name = "extend", defaultBoolean = false)
+    fun setExtend(view: DraftView, value: Boolean) {
+        view.extend = value
+    }
+
     @ReactProp(name = "gearRect")
     fun setGearRect(view: DraftView, value: ReadableArray?) {
         view.gearRect = if (value == null) IntArray(0) else IntArray(value.size()) { value.getInt(it) }
