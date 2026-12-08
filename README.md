@@ -53,9 +53,9 @@ Outside ToScale, nothing of it runs: the note works as it always does.
 | **Dim** | Tap a label to give what it measures an exact size: see [Dim](#dim). |
 | **Measure** | Drag between two points to read the distance; tap a line or circle to read its length or diameter. It draws nothing: see [Measure](#measure). |
 | **Area** | Tap inside a closed shape to label it with its area, for example `132.5 sq ft` or `12.27 m²`: see [Area](#area). |
-| **Select** | Tap lines and circles, or drag a box round them, then **Move**, **Copy**, **Array** or **Delete** them: see [Select](#select). |
+| **Select** | Tap lines and circles, or drag a box round them, then **Move**, **Copy**, **Array**, **Mirror**, **Rotate** or **Delete** them: see [Select](#select). |
 
-**Undo**, below the tools, takes back the last line, shape, trim, Dim, area, move, copy, array or delete, with its label. It is grey when
+**Undo**, below the tools, takes back the last line, shape, trim, Dim, area or Select command, with its labels. It is grey when
 there is nothing to take back. **Settings**, below Undo, opens the [settings](#settings).
 
 ### Dim
@@ -130,7 +130,9 @@ With **Select**, pick what to change, both what you've drawn and what's already 
 - **Drag a box**: everything wholly inside it is taken too.
 - **Tap empty paper** to let everything go. Picking another tool does too.
 
-What's taken has a dotted outline, and the bar shows **Move**, **Copy**, **Array** and **Delete**:
+What's taken has a dotted outline, and the bar shows **Move**, **Copy**, **Array**, **Mirror**,
+**Rotate** and **Delete**. Once you tap one, the bar shows just that one, and what to do next; tap
+it again to go back:
 
 - **Move**: tap it, then drag from a point to where it should go. The start and end snap as a
   line's do (to corners, midpoints, crossings, onto lines, whole lengths and straight angles), and
@@ -143,10 +145,20 @@ What's taken has a dotted outline, and the bar shows **Move**, **Copy**, **Array
   Copy, from a point to where the next copy goes. A keypad asks how many copies, not counting the
   original, and shows the spacing (with its angle, if it isn't flat, upright or 45°). **Set** makes
   them all; if they won't all fit on the page, it says how many do. Up to 50 at a time.
+- **Mirror**: drag the line to mirror across. It snaps as a line does, so it can run through a
+  corner or a midpoint, or along a wall, and a dashed mirror image follows the pen. With **Keep
+  original** beside it in the bar, it makes a mirrored copy; tap that for **Flip in place**, which
+  mirrors what's taken instead.
+- **Rotate**: tap the point to turn about (it snaps to corners, ends, circles' centres, midpoints
+  and crossings), then type the angle in degrees on the keypad and tap **Set**. It turns
+  anticlockwise; tap ⟳ on the keypad for clockwise.
 - **Delete**: takes out the lines and circles you've drawn in this session.
 
-Each is one step for **Undo**, so one Undo takes back a whole array. Lines and circles already in the note move in the note at **Done**,
-as Dim's do; copies go in as new lines.
+Text can't turn or be mirrored, so after Mirror or Rotate labels stay level: each goes beside its
+line on the side it turned to, and an area label is placed again for its shape.
+
+Each is one step for **Undo**, so one Undo takes back a whole array. Lines and circles already in
+the note move, turn or flip in the note at **Done**, as Dim's do; copies go in as new lines.
 
 ### Snapping
 
@@ -198,9 +210,9 @@ then the lines and circles Trim or Dim changed.
 
 Trim never deletes a line that was already on the page before you opened ToScale: at **Done** it
 shortens it to its longest piece and rewrites its label, and draws the other pieces as new lines.
-So such a line can't be trimmed away whole. Lines moved with **Select** are moved the same way, one
-at a time (about a second each), so moving a large drawing that's already in the note makes
-**Done** slower.
+So such a line can't be trimmed away whole. Lines moved, turned or flipped with **Select** are
+changed the same way, one at a time (one to two seconds each), so changing a large drawing that's
+already in the note makes **Done** slower.
 
 ## Page scale
 
@@ -267,8 +279,8 @@ create a note or add a page.
 - ToScale draws straight lines and circles only (a door's swing is dotted), and the page must not
   be zoomed while you draw.
 - Trim cuts lines, not circles or doors, nor dashed lines that were already on the page.
-- **Select** can't delete anything that's already in the note (use the note's eraser), nor move
-  dashed lines or doors that are (it can copy them). A circle's label already in the note stays
+- **Select** can't delete anything that's already in the note (use the note's eraser), nor move,
+  turn or flip dashed lines or doors that are (it can copy them, mirrored too). A circle's label already in the note stays
   where it is at **Done** even if something new is drawn through it.
 - Labels show two decimal places, so after **Done** a converted label converts back from what it
   reads: `1in` in mm is `25.4mm`, even if the line was drawn 25.5 mm long. Within one Draft

@@ -9,6 +9,7 @@
 import type {AreaShape} from './area';
 import {segDistance} from './dim';
 import {Point, distance} from './geometry';
+import type {LabelSide} from './labels';
 import type {Rect} from './pageLayout';
 
 /** Something Select can take: its key, the ink a tap finds it by, and its label's box if it has one. */
@@ -152,3 +153,73 @@ export const moveBy = (p: Point, d: Point): Point => ({
   x: p.x + d.x,
   y: p.y + d.y,
 });
+
+/**
+ * Where a Select command puts things (0.15.0): `map` takes a point to where it goes; `by` is how
+ * far, when everything goes the same way (Move, Copy, Array), else null (Rotate and Mirror turn
+ * things, so a label beside a line is placed again rather than moved with it).
+ */
+export type Place = {map: (p: Point) => Point; by: Point | null};
+
+/** Everything moved by `d`. */
+export const shiftBy = (d: Point): Place => ({map: p => moveBy(p, d), by: d});
+
+/**
+ * Everything turned `deg` degrees anticlockwise, as the page shows it (y runs down), about `c`, to
+ * the nearest pixel, so ends that met still meet and a quarter turn leaves no rounding behind.
+ */
+export function turnAbout(c: Point, deg: number): Place {
+  const t = (deg * Math.PI) / 180;
+  const cos = Math.cos(t);
+  const sin = Math.sin(t);
+  return {
+    map: p => {
+      const dx = p.x - c.x;
+      const dy = p.y - c.y;
+      return {x: Math.round(c.x + dx * cos + dy * sin), y: Math.round(c.y - dx * sin + dy * cos)};
+    },
+    by: null,
+  };
+}
+
+/** Everything mirrored across the line through `a` and `b` (not the same point), to the nearest pixel. */
+export function mirrorIn(a: Point, b: Point): Place {
+  const ux = b.x - a.x;
+  const uy = b.y - a.y;
+  const uu = ux * ux + uy * uy;
+  return {
+    map: p => {
+      const t = (2 * ((p.x - a.x) * ux + (p.y - a.y) * uy)) / uu;
+      return {x: Math.round(2 * a.x + t * ux - p.x), y: Math.round(2 * a.y + t * uy - p.y)};
+    },
+    by: null,
+  };
+}
+
+/**
+ * The side of the line `a` to `b` (where `place` put it) that a label whose box was `r` turned to
+ * with it: above or below a line flatter than 45°, else left or right. labelLine places it there
+ * at the usual gap, so a shape's labels stay outside it however it turns.
+ */
+export function sideAfter(r: Rect, place: Place, a: Point, b: Point): LabelSide {
+  const m = place.map({x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2});
+  const mid = {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2};
+  if (Math.abs(b.x - a.x) >= Math.abs(b.y - a.y)) {
+    return m.y < mid.y ? 'above' : 'below';
+  }
+  return m.x < mid.x ? 'left' : 'right';
+}
+
+/**
+ * A label box where `place` puts it: moved as far as its middle goes, level as text always is, by
+ * whole pixels (the note takes a text box only at whole pixels).
+ */
+export function placeRect(r: Rect, place: Place): Rect {
+  let d = place.by;
+  if (!d) {
+    const mid = {x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2};
+    const to = place.map(mid);
+    d = {x: Math.round(to.x - mid.x), y: Math.round(to.y - mid.y)};
+  }
+  return {left: r.left + d.x, top: r.top + d.y, right: r.right + d.x, bottom: r.bottom + d.y};
+}

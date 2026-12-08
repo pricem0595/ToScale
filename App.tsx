@@ -21,6 +21,8 @@ import {
   pickDraftScale,
   setArrayCount,
   setDimLength,
+  setRotateAngle,
+  toggleMirrorFlip,
   setDraftUnit,
   setSelectCommand,
   toggleDraftLabels,
@@ -30,7 +32,7 @@ import {EMPTY_ENTRY, KEY_BACK, KEY_FT, entryText, pressKey} from './src/keypad';
 import {SCALE_PRESETS, customScale, scaleText} from './src/settings';
 import {settingsStore} from './src/settingsStore';
 import {BAR_TOP, TOOLBAR_LEFT} from './src/pageLayout';
-import {ArrayCard, CONVERTING, DimCard, DraftLabel, DraftState, DraftView, Selection, store} from './src/store';
+import {ArrayCard, CONVERTING, DimCard, DraftLabel, DraftState, DraftView, SelectCommand, Selection, store} from './src/store';
 
 // The prompt card at 75% of 0.6.1's size (Matt, 2026-12-02): keys about 5 mm tall on the Nomad.
 const KEY_W = 72;
@@ -62,11 +64,14 @@ function Key({label, onPress, wide, rows = 1, primary, small}: KeyProps) {
   );
 }
 
+/** A key of its own in the keypad's ft slot: Rotate's ⟳, black while it's on. */
+type KeypadExtra = {label: string; on: boolean; onPress: () => void};
+
 /**
- * Digits, '.', ⌫, ft (feet and inches only) and Set, in a calculator layout: Dim's lengths, and
- * Custom scale without ft.
+ * Digits, '.', ⌫, ft (feet and inches only) or an `extra` key, and Set, in a calculator layout:
+ * Dim's lengths, Custom scale and Array's count without ft, Rotate's angle with ⟳.
  */
-function Keypad({withFt, onKey, onSet}: {withFt: boolean; onKey: (key: string) => void; onSet: () => void}) {
+function Keypad({withFt, onKey, onSet, extra}: {withFt: boolean; onKey: (key: string) => void; onSet: () => void; extra?: KeypadExtra}) {
   const digit = (d: string) => <Key key={d} label={d} onPress={() => onKey(d)} />;
   return (
     <View style={styles.row}>
@@ -81,8 +86,8 @@ function Keypad({withFt, onKey, onSet}: {withFt: boolean; onKey: (key: string) =
       </View>
       <View>
         <Key label="⌫" onPress={() => onKey(KEY_BACK)} />
-        {withFt ? <Key label="ft" small onPress={() => onKey(KEY_FT)} /> : null}
-        <Key label="Set" small primary rows={withFt ? 2 : 3} onPress={onSet} />
+        {withFt ? <Key label="ft" small onPress={() => onKey(KEY_FT)} /> : extra ? <Key label={extra.label} primary={extra.on} onPress={extra.onPress} /> : null}
+        <Key label="Set" small primary rows={withFt || extra ? 2 : 3} onPress={onSet} />
       </View>
     </View>
   );
@@ -299,6 +304,42 @@ function ArrayKeypadCard({array}: {array: ArrayCard}) {
   );
 }
 
+/**
+ * Rotate's keypad (0.15.0), over the locked view once the point to turn about is tapped: the angle
+ * in degrees, anticlockwise unless ⟳ is on, and Set. A refusal says why on the info line.
+ */
+function RotateKeypadCard() {
+  const [entry, setEntry] = useState(EMPTY_ENTRY);
+  const [clockwise, setClockwise] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const press = (key: string) => {
+    setError(null);
+    setEntry(e => pressKey(e, key, 'mm'));
+  };
+  const turn = () => {
+    setError(null);
+    setClockwise(c => !c);
+  };
+  const set = () => {
+    setRotateAngle(entry, clockwise).then(why => setError(why));
+  };
+  const way = clockwise ? 'clockwise' : 'anticlockwise';
+  return (
+    <View style={[styles.card, {width: CARD_W}]} onStartShouldSetResponder={keepTouch}>
+      <View style={styles.header}>
+        <Text style={[styles.display, !entry.rest && styles.placeholder]} numberOfLines={1}>
+          {entry.rest ? `${entry.rest}° ${way}` : `Angle, ${way}`}
+        </Text>
+        <CloseButton onPress={closeDraftCard} />
+      </View>
+      <Text style={[styles.info, error ? styles.error : null]} numberOfLines={1}>
+        {error || 'About the point tapped; ⟳ clockwise'}
+      </Text>
+      <Keypad withFt={false} onKey={press} onSet={set} extra={{label: '⟳', on: clockwise, onPress: turn}} />
+    </View>
+  );
+}
+
 function MessageCard({message}: {message: string}) {
   return (
     <View style={[styles.card, {width: CARD_W}]} onStartShouldSetResponder={keepTouch}>
@@ -416,6 +457,9 @@ function BarButton({label, onPress, on, narrow}: {label: string; onPress: () => 
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
+/** Select's commands, as the bar names them. */
+const COMMAND_NAMES: Record<SelectCommand, string> = {move: 'Move', copy: 'Copy', array: 'Array', mirror: 'Mirror', rotate: 'Rotate'};
+
 /** What the bar says while Select is the tool (0.14.0), in place of the counts. */
 function selectText(sel: Selection): string {
   if (!sel.count) {
@@ -429,6 +473,12 @@ function selectText(sel: Selection): string {
   }
   if (sel.command === 'array') {
     return 'Drag the spacing';
+  }
+  if (sel.command === 'mirror') {
+    return 'Drag the mirror line';
+  }
+  if (sel.command === 'rotate') {
+    return 'Tap the point to turn about';
   }
   return `${sel.count} selected`;
 }
@@ -498,8 +548,11 @@ function DraftSurface() {
   }
   const finalizing = !!(draft && draft.finalizing);
   const card = draft && draft.card && v ? draft : null;
-  // Select's commands, in the bar while something is selected (0.14.0).
+  // Select's commands, in the bar while something is selected (0.14.0): all six in place of the
+  // counts, or once one is armed, it alone (with Mirror's toggle) and what to do next (0.15.0).
   const sel = draft && draft.tool === 'select' ? draft.sel : null;
+  const picking = !!(sel && sel.count && !sel.command);
+  const armed = sel && sel.count && sel.command ? sel.command : null;
   const r = PixelRatio.get();
   // The toolbar under the native view, which draws the tool frame over it and takes its taps.
   return (
@@ -512,19 +565,33 @@ function DraftSurface() {
         <BarButton label={finalizing ? 'Finalizing' : 'Done'} on onPress={closeDraft} />
         <BarButton label={settings.draftLabels ? 'Labels on' : 'Labels off'} onPress={finalizing ? noop : toggleDraftLabels} />
         {draft && draft.tool === 'polygon' ? <BarButton label={`${settings.draftSides} sides`} onPress={finalizing ? noop : cycleDraftSides} /> : null}
-        {sel && sel.count ? (
+        {picking ? (
           <>
-            <BarButton label="Move" narrow on={sel.command === 'move'} onPress={finalizing ? noop : () => setSelectCommand('move')} />
-            <BarButton label="Copy" narrow on={sel.command === 'copy'} onPress={finalizing ? noop : () => setSelectCommand('copy')} />
-            <BarButton label="Array" narrow on={sel.command === 'array'} onPress={finalizing ? noop : () => setSelectCommand('array')} />
+            {(['move', 'copy', 'array', 'mirror', 'rotate'] as SelectCommand[]).map(c => (
+              <BarButton key={c} label={COMMAND_NAMES[c]} narrow onPress={finalizing ? noop : () => setSelectCommand(c)} />
+            ))}
             <BarButton label="Delete" narrow onPress={finalizing ? noop : deleteSelection} />
           </>
+        ) : armed && draft ? (
+          <>
+            <BarButton label={COMMAND_NAMES[armed]} narrow on onPress={finalizing ? noop : () => setSelectCommand(armed)} />
+            {armed === 'mirror' ? <BarButton label={draft.flip ? 'Flip in place' : 'Keep original'} onPress={finalizing ? noop : toggleMirrorFlip} /> : null}
+          </>
         ) : null}
-        <Text style={styles.barInfo} numberOfLines={1}>
-          {sel && v ? selectText(sel) : parts.join(' · ')}
-        </Text>
+        {picking ? null : (
+          <Text style={styles.barInfo} numberOfLines={1}>
+            {sel && v ? selectText(sel) : parts.join(' · ')}
+          </Text>
+        )}
       </View>
-      {card && v && card.card === 'array' && card.array ? (
+      {card && v && card.card === 'rotate' && card.rotate ? (
+        // Rotate's keypad on the half of the page away from the selection.
+        <Pressable
+          style={[styles.cardLayer, card.rotate.top ? styles.atTop : styles.atBottom, {paddingVertical: DIM_CARD_INSET, paddingRight: (SCREEN_W - TOOLBAR_LEFT) / r, paddingBottom: (SCREEN_H - BAR_TOP) / r + DIM_CARD_INSET}]}
+          onPress={closeDraftCard}>
+          <RotateKeypadCard />
+        </Pressable>
+      ) : card && v && card.card === 'array' && card.array ? (
         // Array's keypad on the half of the page away from the selection.
         <Pressable
           style={[styles.cardLayer, card.array.top ? styles.atTop : styles.atBottom, {paddingVertical: DIM_CARD_INSET, paddingRight: (SCREEN_W - TOOLBAR_LEFT) / r, paddingBottom: (SCREEN_H - BAR_TOP) / r + DIM_CARD_INSET}]}

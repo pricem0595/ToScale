@@ -51,7 +51,9 @@ import kotlin.math.sin
  * box goes to JS, which keeps the selection and gives back its lines and circles to frame
  * ([selSegs], [selCircles]); with a command armed in the bar ([command]), a drag from a point to
  * where it goes, snapped as a line is, carries it out (for Array, 0.14.1, it is the spacing, and JS
- * asks how many), its ghost following the pen, and JS gives back the edit ([applyEdit]). Ends and corners snap to lines' ends, midpoints and crossings
+ * asks how many; for Mirror, 0.15.0, the line it mirrors across), its ghost following the pen, and
+ * JS gives back the edit ([applyEdit]). With Rotate armed, a tap is the point to turn about, snapped
+ * as a line's start is (JS asks the angle). Ends and corners snap to lines' ends, midpoints and crossings
  * ([snapAt]). It also takes the taps on
  * Draft's toolbar, whose icons React Native draws under it ([toolRects]), and frames the tool in
  * use; on its Undo button ([undoRect]), which takes the last line or trim back ([undo]); and on its
@@ -571,12 +573,17 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                     penY = sy
                     if (command.isNotEmpty() && (selSegs.isNotEmpty() || selCircles.isNotEmpty())) {
                         // The command's drag: from a point snapped as a line's start to where it
-                        // goes, snapped as a line's end; the selection's ghost follows.
+                        // goes, snapped as a line's end; the selection's ghost follows. Rotate's
+                        // is a tap, its point snapped as a line's start, following the pen.
                         dragging = true
                         doorStroke = false
                         shapeTool = -1
-                        setStart(sx, sy)
-                        aim(sx, sy)
+                        if (command == "rotate") {
+                            aimPivot(sx, sy)
+                        } else {
+                            setStart(sx, sy)
+                            aim(sx, sy)
+                        }
                     } else {
                         boxing = true
                     }
@@ -652,7 +659,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
             MotionEvent.ACTION_MOVE -> {
                 if (dragging) {
                     moves++
-                    aim(sx, sy)
+                    if (command == "rotate") aimPivot(sx, sy) else aim(sx, sy)
                     invalidate()
                     return true
                 }
@@ -680,6 +687,13 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                 invalidate()
             }
             MotionEvent.ACTION_UP -> {
+                if (dragging && command == "rotate") {
+                    aimPivot(sx, sy)
+                    dragging = false
+                    sendSelect(command)
+                    invalidate()
+                    return true
+                }
                 if (dragging) {
                     aim(sx, sy)
                     dragging = false
@@ -687,6 +701,7 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
                         val how = when (command) {
                             "copy" -> "Drag from a point to where the copy goes"
                             "array" -> "Drag from a point to where the next copy goes"
+                            "mirror" -> "Drag the line to mirror across"
                             else -> "Drag from a point to where it goes"
                         }
                         showHint(how, sx, sy)
@@ -1532,6 +1547,16 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
      * The start of a line or shape for a pen at (x, y): onto a snap point ([snapAt]), else onto a
      * line or circle within reach, else where the pen is, to the nearest pixel.
      */
+    /**
+     * Rotate's point to turn about, at the pen: snapped as a line's start is (to ends, circles'
+     * centres, midpoints and crossings, else onto a line), [x1] [y1] with it.
+     */
+    private fun aimPivot(rx: Double, ry: Double) {
+        setStart(rx.coerceIn(0.0, areaRight - 1.0), ry.coerceIn(0.0, areaBottom - 1.0))
+        x1 = x0
+        y1 = y0
+    }
+
     private fun setStart(sx: Double, sy: Double) {
         val snap = snapAt(sx, sy, null)
         val on = if (snap == null) nearestOnLine(sx, sy, false) else null
@@ -2330,18 +2355,33 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
             if (r > 2 * HALO_PX) canvas.drawCircle(cx, cy, r - HALO_PX, halo)
             i += 3
         }
-        if (dragging) {
-            val dx = (x1 - x0).toFloat() - ox
-            val dy = (y1 - y0).toFloat() - oy
-            i = 0
-            while (i + 3 < selSegs.size) {
-                canvas.drawLine(selSegs[i].toFloat() + dx, selSegs[i + 1].toFloat() + dy, selSegs[i + 2].toFloat() + dx, selSegs[i + 3].toFloat() + dy, dash)
-                i += 4
-            }
-            i = 0
-            while (i + 2 < selCircles.size) {
-                canvas.drawCircle(selCircles[i].toFloat() + dx, selCircles[i + 1].toFloat() + dy, selCircles[i + 2].toFloat(), dash)
-                i += 3
+        if (dragging && command == "rotate") {
+            drawMark(canvas, if (startMark >= 0) startMark else SNAP_END, x0.toFloat() - ox, y0.toFloat() - oy)
+        } else if (dragging) {
+            // The ghost: the selection moved by the drag, or for Mirror mirrored across it.
+            val ux = x1 - x0
+            val uy = y1 - y0
+            val uu = ux * ux + uy * uy
+            val mirror = command == "mirror"
+            val gx = { x: Double, y: Double -> (if (mirror) 2 * x0 + 2 * ((x - x0) * ux + (y - y0) * uy) / uu * ux - x else x + ux).toFloat() - ox }
+            val gy = { x: Double, y: Double -> (if (mirror) 2 * y0 + 2 * ((x - x0) * ux + (y - y0) * uy) / uu * uy - y else y + uy).toFloat() - oy }
+            if (!mirror || uu > 0) {
+                i = 0
+                while (i + 3 < selSegs.size) {
+                    val ax = selSegs[i]
+                    val ay = selSegs[i + 1]
+                    val bx = selSegs[i + 2]
+                    val by = selSegs[i + 3]
+                    canvas.drawLine(gx(ax, ay), gy(ax, ay), gx(bx, by), gy(bx, by), dash)
+                    i += 4
+                }
+                i = 0
+                while (i + 2 < selCircles.size) {
+                    val cx = selCircles[i]
+                    val cy = selCircles[i + 1]
+                    canvas.drawCircle(gx(cx, cy), gy(cx, cy), selCircles[i + 2].toFloat(), dash)
+                    i += 3
+                }
             }
             val ax = x0.toFloat() - ox
             val ay = y0.toFloat() - oy
@@ -2350,7 +2390,8 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
             canvas.drawLine(ax, ay, bx, by, guide)
             if (startSnapped) drawMark(canvas, if (startMark >= 0) startMark else SNAP_END, ax, ay)
             if (endSnapped) drawMark(canvas, if (endMark >= 0) endMark else SNAP_END, bx, by)
-            drawLive(canvas, liveLabel(), bx, by)
+            // How far it goes; a mirror line's length means nothing.
+            if (!mirror) drawLive(canvas, liveLabel(), bx, by)
         }
         if (boxing && hypot(penX - downX, penY - downY) >= MIN_LINE_PX) {
             canvas.drawRect(
@@ -2362,8 +2403,9 @@ class DraftView(private val reactContext: ReactContext) : View(reactContext) {
 
     /**
      * Tells JS what Select did ("ToScaleDraftSelect"): a "tap" at the pen's down point, a "box"
-     * dragged (left top right bottom), or a command's drag ("move", "copy" or "array", the spacing
-     * of Array's copies: x0 y0 x1 y1, snapped).
+     * dragged (left top right bottom), or a command's drag ("move", "copy", "array", the spacing
+     * of Array's copies, or "mirror", the line to mirror across: x0 y0 x1 y1, snapped), or
+     * "rotate", the point to turn about (x0 y0).
      */
     private fun sendSelect(kind: String) {
         val map = Arguments.createMap()

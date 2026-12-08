@@ -17,7 +17,7 @@ import {errorText, log} from './log';
 import {KnownLabel, PageCircle, PageDrawing, convertLabels, insertLabel, readDrawing, rewriteLabel, sameSpot} from './labelOps';
 import {ExactLabel, LABEL_H, LabelBox, LabelKind, LabelSide, convertExact, entryKind, labelText, labelWidth, leaderSpots, parseLabel, placeLabelClear, refitLabel} from './labels';
 import {AreaCircle, AreaSeg, AreaShape, areaKind, areaText, insideRing, labelPoints, shapeAt, tidyArea} from './area';
-import {Pickable, boxOf, moveBy, pickAt, pickInside, shapeWithin, toggle, union} from './select';
+import {Pickable, Place, boxOf, mirrorIn, pickAt, pickInside, placeRect, shapeWithin, shiftBy, sideAfter, toggle, turnAbout, union} from './select';
 import {BAR_TOP, TOOLBAR_LEFT} from './pageLayout';
 import type {Rect} from './pageLayout';
 import {insertScaleNote, pageIsEmpty, readPageScale, rewriteScaleNote} from './pageScale';
@@ -194,7 +194,8 @@ export function closeDraftCard() {
   }
   dimTarget = null;
   arraySpacing = null;
-  store.set({draft: {...bar, card: null, dim: null, array: null}});
+  rotatePivot = null;
+  store.set({draft: {...bar, card: null, dim: null, array: null, rotate: null}});
   log('draft.card', {card: null, was: bar.card, scaleN: draft && draft.scaleN, unit: draft && draft.unit});
 }
 
@@ -390,6 +391,8 @@ const freshBar = (tool: DraftTool): DraftState => ({
   card: null,
   dim: null,
   array: null,
+  rotate: null,
+  flip: false,
   noted: false,
   scaleLock: null,
   convert: null,
@@ -571,6 +574,18 @@ function pageSeg(l: Seg, d: PageDrawing, leaves: Set<Seg>, penNow: Pen): PageSeg
  * DraftSession.segs and .circles).
  */
 type DraftStep = {id: number; added: DraftLine[]; removed: DraftLine[]; cutPages: number[]; cutCircles: number[]; dim?: boolean; trim?: boolean; moved?: boolean};
+
+/**
+ * Adds what settleLabels did to `step`, which it followed: a label the step put in itself and
+ * settling replaced (an area label carried with its shape, then placed again) comes off the step's
+ * `added` rather than going on its `removed`, so Undo doesn't bring it back.
+ */
+function addSettled(step: DraftStep, settled: {added: DraftLine[]; removed: DraftLine[]}) {
+  const own = new Set(step.added);
+  step.added = step.added.filter(L => !settled.removed.includes(L));
+  step.removed.push(...settled.removed.filter(L => !own.has(L)));
+  step.added.push(...settled.added);
+}
 
 /**
  * One drawn line, kept until Done writes it; or a circle (a and b its centre, `value` its diameter).
@@ -859,8 +874,7 @@ export function onDraftTrim(e: any) {
   const step: DraftStep = {id, added: [...added], removed: old ? [old] : [], cutPages: target < 0 ? [page] : [], cutCircles: [], trim: true};
   s.steps.push(step);
   const settled = settleLabels(s, [], []);
-  step.added.push(...settled.added);
-  step.removed.push(...settled.removed);
+  addSettled(step, settled);
   s.version++;
   showSession(s);
   buildSticker(s);
@@ -1482,13 +1496,13 @@ function clearCrossed(s: DraftSession, crossed: DraftLine[]): {added: DraftLine[
 
 /**
  * After a change that added ink `fresh`, its own lines labelled: the labels it crosses (`crossed`,
- * from freeCrossed) move (clearCrossed), and area labels follow their shapes (refreshAreas). For
- * its step.
+ * from freeCrossed) move (clearCrossed), and area labels follow their shapes (refreshAreas), those
+ * in `again` placed again whatever. For its step.
  */
-function settleLabels(s: DraftSession, fresh: Seg[], crossed: DraftLine[]): {added: DraftLine[]; removed: DraftLine[]; ms: number} {
+function settleLabels(s: DraftSession, fresh: Seg[], crossed: DraftLine[], again?: Set<DraftLine>): {added: DraftLine[]; removed: DraftLine[]; ms: number} {
   const t = Date.now();
   const moved = clearCrossed(s, crossed);
-  const areas = refreshAreas(s, fresh);
+  const areas = refreshAreas(s, fresh, again);
   return {added: [...moved.added, ...areas.added], removed: [...moved.removed, ...areas.removed], ms: Date.now() - t};
 }
 
@@ -1503,11 +1517,12 @@ const settledLog = (x: {added: DraftLine[]; ms: number}) => ({
  * After a change, the session's area labels (the note's too, findPageAreas) whose shape it changed,
  * or that ink it added (`fresh`) runs through: each finds its shape again, from the point it was
  * found from (`a`), else the shape's old middle, and if the area's text (in its own units) changed
- * or its label is crossed it's replaced by one with the new text, placed again (placeArea).
+ * or its label is crossed (or it's in `again`: carried or copied with its shape to a spot that
+ * isn't clear) it's replaced by one with the new text, placed again (placeArea).
  * Returns the old and new, for the change's Undo step (the view holds no area labels, so they
  * aren't sent to it). One whose shape is gone is left.
  */
-function refreshAreas(s: DraftSession, fresh: Seg[] = []): {added: DraftLine[]; removed: DraftLine[]} {
+function refreshAreas(s: DraftSession, fresh: Seg[] = [], again: Set<DraftLine> = new Set()): {added: DraftLine[]; removed: DraftLine[]} {
   const added: DraftLine[] = [];
   const removed: DraftLine[] = [];
   const old = s.drawn.filter(L => L.area && L.label && L.box);
@@ -1529,7 +1544,7 @@ function refreshAreas(s: DraftSession, fresh: Seg[] = []): {added: DraftLine[]; 
     const px2 = areaPx2(s, shape, metric ? 'mm' : 'ftin');
     const text = areaText(px2, metric, s.scaleN, k);
     const box = L.box as LabelBox;
-    if (text === L.label && !fresh.some(m => inkHits(m, box.rect))) {
+    if (text === L.label && !fresh.some(m => inkHits(m, box.rect)) && !again.has(L)) {
       continue;
     }
     forget(s, L);
@@ -1649,6 +1664,7 @@ const pageBox = (t: PageText): LabelBox => ({rect: t.rect, align: t.align, side:
 
 const shiftRect = (r: Rect, d: Point): Rect => ({left: r.left + d.x, top: r.top + d.y, right: r.right + d.x, bottom: r.bottom + d.y});
 const shiftSeg = (q: Seg, d: Point): Seg => ({start: {x: q.start.x + d.x, y: q.start.y + d.y}, end: {x: q.end.x + d.x, y: q.end.y + d.y}});
+const mapSeg = (q: Seg, map: (p: Point) => Point): Seg => ({start: map(q.start), end: map(q.end)});
 const onArea = (r: Rect) => r.left >= 0 && r.top >= 0 && r.right < TOOLBAR_LEFT && r.bottom < BAR_TOP;
 
 /**
@@ -1696,15 +1712,16 @@ function dimWas(s: DraftSession, key: string): DimWas | null {
 type DimTyped = {t: DimTarget; text: string; typedMm: number};
 
 /**
- * Puts a Dim, or with no `dim` a Select Move (0.14.0), into the session and Draft's view, as one
+ * Puts a Dim, or with no `dim` a Select Move, Rotate or flip (0.14.0, 0.15.0), into the session and Draft's view, as one
  * Undo step: what it changes comes out (a page line or circle is painted over until Done changes it
  * in the note), and each comes back where it now goes, in its own pen and look (a dashed line
  * dashed afresh, a door with its swing). Labels: a line that only moved keeps its label, moved with
  * it (for a Move, only where that's clear; else placed again beside it); the label tapped (and a
  * polygon's) reads `dim.text`; a line that stretched reads its new length, in its label's kind,
  * worked from the typed length when it stretched alongside the line tapped, so a rectangle's sides
- * read alike. A Move's area labels (`carry`) move by `by` with their shapes. Returns the lines put
- * in, or null, with nothing changed, if the view refused it.
+ * read alike. A Select command's area labels (`carry`) go with their shapes, where `place` puts them
+ * (a line it turns is labelled again). Returns the lines put in, or null, with nothing changed, if
+ * the view refused it.
  */
 async function applyDim(
   s: DraftSession,
@@ -1712,7 +1729,7 @@ async function applyDim(
   leads: {shift: Map<string, Point>; keys: Set<string>},
   dim: DimTyped | null,
   carry: DraftLine[] = [],
-  by: Point = {x: 0, y: 0},
+  place: Place = shiftBy({x: 0, y: 0}),
 ): Promise<DraftLine[] | null> {
   const items: (LineChange | CircleChange)[] = [...edit.lines, ...edit.circles];
   const was = items.map(c => dimWas(s, c.key));
@@ -1758,9 +1775,10 @@ async function applyDim(
       let shut: Point | undefined;
       if (w.tool === 'door' && w.shut && w.old) {
         if (c.how === 'moved') {
-          const d = {x: a.x - w.a.x, y: a.y - w.a.y};
-          shut = {x: w.shut.x + d.x, y: w.shut.y + d.y};
-          dots = w.old.ink.slice(1).map(q => shiftSeg(q.seg, d));
+          // Dim's moves each go their own way; a Select command's all go where `place` puts them.
+          const map = dim ? shiftBy({x: a.x - w.a.x, y: a.y - w.a.y}).map : place.map;
+          shut = map(w.shut);
+          dots = w.old.ink.slice(1).map(q => mapSeg(q.seg, map));
         } else {
           // The hinge stays; where it shuts scales about it, as the leaf did.
           const f = distance(a, b) / distance(w.a, w.b);
@@ -1783,6 +1801,8 @@ async function applyDim(
     s.marks.push(...L.marks);
     added.push(L);
   });
+  // The area labels going with their shapes give up their spots first, for the lines' labels.
+  carry.forEach(A => untake(s, (A.box as LabelBox).rect));
   // Labels once all the new ink is in the marks, so none sits on a line that just moved there;
   // others' labels it runs through give up their spots first.
   const crossed = freeCrossed(
@@ -1806,7 +1826,9 @@ async function applyDim(
       s.taken.push(L.box.rect);
       return;
     }
-    if (c.how === 'moved' && w.box) {
+    // Beside a line it keeps its place, moved as far, unless a Select command turned the line; a
+    // circle's label (by its leader) moves as far as the centre did.
+    if (c.how === 'moved' && w.box && (dim || place.by || !('a' in c))) {
       const d = {x: L.a.x - w.a.x, y: L.a.y - w.a.y};
       const rect = shiftRect(w.box.rect, d);
       // A Move's labels keep their places beside their lines only where that's clear.
@@ -1824,7 +1846,9 @@ async function applyDim(
       }
     }
     if (c.how !== 'stretched' || !dim) {
-      labelLine(s, L, c.how === 'moved' || !dim ? w.label : dim.text, w.box ? w.box.side : undefined);
+      // A turned line's label goes on the side it turned to (sideAfter).
+      const side = !w.box ? undefined : dim || place.by ? w.box.side : sideAfter(w.box.rect, place, L.a, L.b);
+      labelLine(s, L, c.how === 'moved' || !dim ? w.label : dim.text, side);
       return;
     }
     // Stretched: alongside the line tapped and by as much, it changed by what the typed length did.
@@ -1851,16 +1875,25 @@ async function applyDim(
     removed.forEach(L => restore(s, L));
     retake(s, cutP, cutC);
     crossed.forEach(L => s.taken.push((L.box as LabelBox).rect));
+    carry.forEach(A => s.taken.push((A.box as LabelBox).rect));
     log(dim ? 'draft.dim.refused' : 'draft.select.refused', {id, keys: items.map(c => c.key)});
     return null;
   }
   s.drawn.push(...added);
-  // A Move's area labels: moved with their shapes (none is in the view: JS draws its labels).
+  // A Select command's area labels: with their shapes (none is in the view: JS draws its labels).
+  // Settling places them again where that spot isn't clear (a label of the shape's went there), and
+  // always for a turn: turned with its shape, one just outside a small shape would end up a box's
+  // width away, too far for Draft to find it by its shape again (findPageAreas).
+  const again = new Set<DraftLine>();
   const carried = carry.map(A => {
     const box = A.box as LabelBox;
     const area = A.area as NonNullable<DraftLine['area']>;
     forget(s, A);
-    const N: DraftLine = {...A, id: s.nextId++, a: moveBy(A.a, by), b: moveBy(A.b, by), box: {...box, rect: shiftRect(box.rect, by)}, area: {...area, centre: moveBy(area.centre, by)}};
+    const rect = placeRect(box.rect, place);
+    const N: DraftLine = {...A, id: s.nextId++, a: place.map(A.a), b: place.map(A.b), box: {...box, rect}, area: {...area, centre: place.map(area.centre)}};
+    if (!place.by || !clearOf(s.marks, s.taken.map(r => grow(r, LABEL_GAP_PX)))(rect)) {
+      again.add(N);
+    }
     s.drawn.push(N);
     s.taken.push((N.box as LabelBox).rect);
     return N;
@@ -1880,9 +1913,9 @@ async function applyDim(
     s,
     added.flatMap(L => L.marks),
     crossed,
+    again,
   );
-  step.added.push(...settled.added);
-  step.removed.push(...settled.removed);
+  addSettled(step, settled);
   s.version++;
   showSession(s);
   buildSticker(s);
@@ -1891,7 +1924,7 @@ async function applyDim(
     target: dim ? dim.t.key : undefined,
     from: dim ? dim.t.text : undefined,
     to: dim ? dim.text : undefined,
-    by: dim ? undefined : by,
+    by: dim ? undefined : place.by,
     kind: edit.kind,
     changes: items.map((c, i) => ({key: c.key, how: c.how, id: added[i].id, ...('a' in c ? {a: c.a, b: c.b} : {c: c.c, r: c.r}), label: added[i].label})),
     areas: carried.map(L => L.label),
@@ -2367,13 +2400,14 @@ function selPoint(ink: SelInk): Point {
 }
 
 /**
- * Select's Move: the selection, with its labels, leaders and area labels, moves by `d`, as one Undo
- * step (applyDim). Page lines and circles move in the note at Done. The selection stays on what
- * moved. Returns why it can't, or null.
+ * Select's Move (0.14.0), Rotate and Mirror's flip (0.15.0): the selection, with its labels, leaders
+ * and area labels, goes where `place` puts it, as one Undo step (applyDim). Page lines and circles
+ * change in the note at Done; its dashed lines and doors can't (`fixed` says so). The selection
+ * stays on what moved. Returns why it can't, or null.
  */
-async function moveSelection(s: DraftSession, d: Point): Promise<string | null> {
+async function placeSelection(s: DraftSession, place: Place, fixed: string): Promise<string | null> {
   if (s.sel.some(k => k[0] === 'f')) {
-    return "Dashed lines and doors in the note can't move yet";
+    return fixed;
   }
   const edit: DimEdit = {kind: 'line', lines: [], circles: []};
   for (const key of s.sel) {
@@ -2382,17 +2416,17 @@ async function moveSelection(s: DraftSession, d: Point): Promise<string | null> 
       return "Couldn't change the drawing";
     }
     if (w.r !== undefined) {
-      edit.circles.push({key, c: moveBy(w.a, d), r: w.r, how: 'moved'});
+      edit.circles.push({key, c: place.map(w.a), r: w.r, how: 'moved'});
     } else {
-      edit.lines.push({key, a: moveBy(w.a, d), b: moveBy(w.b, d), how: 'moved'});
+      edit.lines.push({key, a: place.map(w.a), b: place.map(w.b), how: 'moved'});
     }
   }
   const leads = leaderMoves(s, edit);
   if (!editFits(edit, TOOLBAR_LEFT, BAR_TOP)) {
     return "That won't fit on the page";
   }
-  const carry = selAreas(s, selInk(s, s.sel)).filter(A => onArea(shiftRect((A.box as LabelBox).rect, d)));
-  const added = await applyDim(s, edit, leads, null, carry, d);
+  const carry = selAreas(s, selInk(s, s.sel)).filter(A => onArea(placeRect((A.box as LabelBox).rect, place)));
+  const added = await applyDim(s, edit, leads, null, carry, place);
   if (!added) {
     return "Couldn't change the drawing";
   }
@@ -2400,12 +2434,12 @@ async function moveSelection(s: DraftSession, d: Point): Promise<string | null> 
   return null;
 }
 
-/** Whether a copy of what `olds` are, `d` away, fits on the page. */
-function copyFits(olds: DimWas[], d: Point): boolean {
+/** Whether a copy of what `olds` are, where `q` puts it, fits on the page. */
+function copyFits(olds: DimWas[], q: Place): boolean {
   const fits: DimEdit = {
     kind: 'line',
-    lines: olds.filter(w => w.r === undefined).map(w => ({key: '', a: moveBy(w.a, d), b: moveBy(w.b, d), how: 'moved' as const})),
-    circles: olds.filter(w => w.r !== undefined).map(w => ({key: '', c: moveBy(w.a, d), r: w.r as number, how: 'moved' as const})),
+    lines: olds.filter(w => w.r === undefined).map(w => ({key: '', a: q.map(w.a), b: q.map(w.b), how: 'moved' as const})),
+    circles: olds.filter(w => w.r !== undefined).map(w => ({key: '', c: q.map(w.a), r: w.r as number, how: 'moved' as const})),
   };
   return editFits(fits, TOOLBAR_LEFT, BAR_TOP);
 }
@@ -2417,18 +2451,19 @@ function selWas(s: DraftSession): DimWas[] | null {
 }
 
 /**
- * Select's Copy, and Array's copies: a copy of the selection at each of `offsets`, all as one Undo
- * step: each line or circle in its own pen and look, a page one as a new line of the session. With
- * Labels on, each copy is labelled as its original is (beside it as there, where that's clear), and
- * the area labels of shapes the selection makes are copied too. The selection stays on the
- * originals, for the next copy. Returns why it can't, or null.
+ * Select's Copy, Array's copies and Mirror's mirrored copy: a copy of the selection where each of
+ * `places` puts it, all as one Undo step: each line or circle in its own pen and look, a page one as
+ * a new line of the session. With Labels on, each copy is labelled as its original is (beside it as
+ * there, where that's clear and the copy isn't turned), and the area labels of shapes the selection
+ * makes are copied too. The selection stays on the originals, for the next copy. Returns why it
+ * can't, or null.
  */
-async function copySelection(s: DraftSession, offsets: Point[], kind: 'copy' | 'array' = 'copy'): Promise<string | null> {
+async function copySelection(s: DraftSession, places: Place[], kind: 'copy' | 'array' | 'mirror' = 'copy'): Promise<string | null> {
   const olds = selWas(s);
-  if (!olds || !offsets.length) {
+  if (!olds || !places.length) {
     return "Couldn't change the drawing";
   }
-  if (!offsets.every(d => copyFits(olds, d))) {
+  if (!places.every(q => copyFits(olds, q))) {
     return "That won't fit on the page";
   }
   const labels = getSettings().draftLabels;
@@ -2437,13 +2472,13 @@ async function copySelection(s: DraftSession, offsets: Point[], kind: 'copy' | '
   const id = s.nextId++;
   const dotPen = dashPen(s.pen);
   const added: DraftLine[] = [];
-  // Each copy's original and offset, by its place in `added`.
-  const from: {w: DimWas; d: Point}[] = [];
+  // Each copy's original and where it went, by its place in `added`.
+  const from: {w: DimWas; q: Place}[] = [];
   const native: any[] = [];
-  for (const d of offsets) {
+  for (const q of places) {
     for (const w of olds) {
-      from.push({w, d});
-      copyOne(s, w, d, k, dotPen, added, native);
+      from.push({w, q});
+      copyOne(s, w, q, k, dotPen, added, native);
     }
   }
   added.forEach(L => s.marks.push(...L.marks));
@@ -2452,27 +2487,31 @@ async function copySelection(s: DraftSession, offsets: Point[], kind: 'copy' | '
     added.flatMap(L => L.marks),
   );
   if (labels) {
-    from.forEach(({w, d}, i) => {
+    from.forEach(({w, q}, i) => {
       const L = added[i];
       if (!w.label || !w.box) {
         return;
       }
-      const rect = shiftRect(w.box.rect, d);
-      if (onArea(rect) && clearOf(s.marks, s.taken.map(r => grow(r, LABEL_GAP_PX)))(rect)) {
+      // Beside a line it keeps its place, moved as far, unless the copy is turned (a mirrored
+      // copy's goes on the side it turned to: sideAfter); a circle's label (by its leader) moves
+      // as far as the centre did.
+      const d = q.by || (w.r !== undefined ? {x: L.a.x - w.a.x, y: L.a.y - w.a.y} : null);
+      const rect = d ? shiftRect(w.box.rect, d) : null;
+      if (d && rect && onArea(rect) && clearOf(s.marks, s.taken.map(r => grow(r, LABEL_GAP_PX)))(rect)) {
         L.label = w.label;
         L.exact = w.old && w.old.exact;
         L.box = {...w.box, rect};
         s.taken.push(rect);
         // A page circle's leader is the note's lines (or what a Dim made of them); a session circle's is its own.
-        const lead = w.circle >= 0 ? selInk(s, [`c${w.circle}`]).leaders.map(q => ({start: q.a, end: q.b})) : w.old ? w.old.leader : undefined;
+        const lead = w.circle >= 0 ? selInk(s, [`c${w.circle}`]).leaders.map(g => ({start: g.a, end: g.b})) : w.old ? w.old.leader : undefined;
         if (lead && lead.length) {
-          L.leader = lead.map(q => ({...shiftSeg(q, d), w: DASH_INK_PX}));
+          L.leader = lead.map(g => ({...shiftSeg(g, d), w: DASH_INK_PX}));
           L.marks.push(...L.leader);
           s.marks.push(...L.leader);
         }
         return;
       }
-      labelLine(s, L, w.label, w.box.side);
+      labelLine(s, L, w.label, q.by ? w.box.side : sideAfter(w.box.rect, q, L.a, L.b));
     });
   }
   const done = DraftNative ? await DraftNative.edit({id, remove: [], cutPages: [], cutCircles: [], add: native}).catch(() => false) : false;
@@ -2483,17 +2522,22 @@ async function copySelection(s: DraftSession, offsets: Point[], kind: 'copy' | '
     return "Couldn't change the drawing";
   }
   s.drawn.push(...added);
-  // Area labels of shapes the selection makes, copied with them where that's clear.
+  // Area labels of shapes the selection makes, copied with them; where that spot isn't clear, or
+  // the copy is mirrored, settling places them again (as applyDim's carried ones).
   const copied: DraftLine[] = [];
-  for (const d of offsets) {
+  const again = new Set<DraftLine>();
+  for (const q of places) {
     for (const A of areas) {
       const box = A.box as LabelBox;
       const area = A.area as NonNullable<DraftLine['area']>;
-      const rect = shiftRect(box.rect, d);
-      if (!onArea(rect) || !clearOf(s.marks, s.taken.map(r => grow(r, LABEL_GAP_PX)))(rect)) {
+      const rect = placeRect(box.rect, q);
+      if (!onArea(rect)) {
         continue;
       }
-      const N: DraftLine = {...A, id: s.nextId++, a: moveBy(A.a, d), b: moveBy(A.b, d), box: {...box, rect}, marks: [], area: {px2: area.px2, centre: moveBy(area.centre, d)}};
+      const N: DraftLine = {...A, id: s.nextId++, a: q.map(A.a), b: q.map(A.b), box: {...box, rect}, marks: [], area: {px2: area.px2, centre: q.map(area.centre)}};
+      if (!q.by || !clearOf(s.marks, s.taken.map(r => grow(r, LABEL_GAP_PX)))(rect)) {
+        again.add(N);
+      }
       s.drawn.push(N);
       s.taken.push(rect);
       copied.push(N);
@@ -2505,15 +2549,15 @@ async function copySelection(s: DraftSession, offsets: Point[], kind: 'copy' | '
     s,
     added.flatMap(L => L.marks),
     crossed,
+    again,
   );
-  step.added.push(...settled.added);
-  step.removed.push(...settled.removed);
+  addSettled(step, settled);
   s.version++;
   showSession(s);
   buildSticker(s);
   log(`draft.select.${kind}`, {
     id,
-    by: offsets,
+    by: places.map(p => p.by),
     from: s.sel,
     copies: added.map(L => ({id: L.id, a: L.a, b: L.b, tool: L.tool, label: L.label})),
     areas: copied.map(L => L.label),
@@ -2523,26 +2567,26 @@ async function copySelection(s: DraftSession, offsets: Point[], kind: 'copy' | '
 }
 
 /**
- * One copy of what `w` is, `d` away, in its own pen and look, unlabelled: into `added` for the
- * session and `native` for Draft's view, with a new id.
+ * One copy of what `w` is, where `q` puts it, in its own pen and look, unlabelled: into `added` for
+ * the session and `native` for Draft's view, with a new id.
  */
-function copyOne(s: DraftSession, w: DimWas, d: Point, k: number, dotPen: Pen, added: DraftLine[], native: any[]) {
+function copyOne(s: DraftSession, w: DimWas, q: Place, k: number, dotPen: Pen, added: DraftLine[], native: any[]) {
   const nid = s.nextId++;
   if (w.r !== undefined) {
-    const c = moveBy(w.a, d);
+    const c = q.map(w.a);
     const ink = [{seg: {start: c, end: c}, pen: w.pen, circle: {c, r: w.r}}];
     added.push({id: nid, a: c, b: c, value: pxToLength(2 * w.r, s.unit, s.scaleN, k), tool: 'circle', ink, label: null, box: null, marks: circleMarks(c, w.r, inkPx(w.pen.width)), page: -1, pageCircle: -1});
     native.push({id: nid, circ: [c.x, c.y, w.r], page: -1, w: ownW(s, w.pen)});
     return;
   }
-  const a = moveBy(w.a, d);
-  const b = moveBy(w.b, d);
+  const a = q.map(w.a);
+  const b = q.map(w.b);
   const dashed = w.tool === 'dashed';
-  const shut = w.shut ? moveBy(w.shut, d) : undefined;
-  const dots: Seg[] = w.tool !== 'door' || !shut ? [] : w.old ? w.old.ink.slice(1).map(q => shiftSeg(q.seg, d)) : arcDots(a, b, shut);
+  const shut = w.shut ? q.map(w.shut) : undefined;
+  const dots: Seg[] = w.tool !== 'door' || !shut ? [] : w.old ? w.old.ink.slice(1).map(g => mapSeg(g.seg, q.map)) : arcDots(a, b, shut);
   const dashes = dashed ? dashLayout(a, b) : [];
   const ink: Ink[] = dashed ? dashes.map(seg => ({seg, pen: dotPen})) : [{seg: {start: a, end: b}, pen: w.pen}, ...dots.map(seg => ({seg, pen: dotPen}))];
-  const marks: Seg[] = [{start: a, end: b, w: dashed ? DASH_INK_PX : inkPx(w.pen.width)}, ...dots.map(q => ({...q, w: DASH_INK_PX}))];
+  const marks: Seg[] = [{start: a, end: b, w: dashed ? DASH_INK_PX : inkPx(w.pen.width)}, ...dots.map(g => ({...g, w: DASH_INK_PX}))];
   const value = w.old && !w.old.isLeader ? w.old.value : pxToLength(distance(a, b), s.unit, s.scaleN, k);
   added.push({id: nid, a, b, value, tool: w.tool === 'circle' ? 'line' : w.tool, ink, label: null, box: null, marks, page: -1, pageCircle: -1, shut});
   native.push({id: nid, x0: a.x, y0: a.y, x1: b.x, y1: b.y, dashes: dashed ? segsOf(dashes) : null, arc: dots.length ? segsOf(dots) : null, shut: shut ? [shut.x, shut.y] : null, page: -1, w: dashed || dots.length ? 0 : ownW(s, w.pen)});
@@ -2587,8 +2631,7 @@ async function deleteSelected(s: DraftSession) {
   const step: DraftStep = {id, added: [], removed: [...mine, ...areas], cutPages: [], cutCircles: []};
   s.steps.push(step);
   const settled = settleLabels(s, [], []);
-  step.added.push(...settled.added);
-  step.removed.push(...settled.removed);
+  addSettled(step, settled);
   s.sel = rest;
   s.version++;
   showSession(s);
@@ -2643,7 +2686,11 @@ export async function onDraftSelect(e: any) {
     openArrayCard(s, e);
     return;
   }
-  if ((kind !== 'move' && kind !== 'copy') || !s.sel.length) {
+  if (kind === 'rotate') {
+    openRotateCard(s, {x: Number(e.x0), y: Number(e.y0)});
+    return;
+  }
+  if ((kind !== 'move' && kind !== 'copy' && kind !== 'mirror') || !s.sel.length) {
     return;
   }
   const to = {x: Number(e.x1), y: Number(e.y1)};
@@ -2654,7 +2701,12 @@ export async function onDraftSelect(e: any) {
   editing = true;
   let why: string | null = null;
   try {
-    why = kind === 'move' ? await moveSelection(s, d) : await copySelection(s, [d]);
+    if (kind === 'mirror') {
+      const across = mirrorIn({x: Number(e.x0), y: Number(e.y0)}, to);
+      why = bar.flip ? await placeSelection(s, across, "Dashed lines and doors in the note can't flip yet") : await copySelection(s, [across], 'mirror');
+    } else {
+      why = kind === 'move' ? await placeSelection(s, shiftBy(d), "Dashed lines and doors in the note can't move yet") : await copySelection(s, [shiftBy(d)]);
+    }
   } catch (err) {
     log('draft.select.throw', errorText(err));
     why = "Couldn't change the drawing";
@@ -2665,8 +2717,96 @@ export async function onDraftSelect(e: any) {
     hint(why, to);
     log('draft.select.no', {kind, d, why});
   }
-  // Copy stays armed for the next copy; Move is done once it has moved.
-  showSelection(s, kind === 'move' && !why ? null : undefined);
+  // Copy stays armed for the next copy; Move and Mirror are done once they've happened.
+  showSelection(s, kind !== 'copy' && !why ? null : undefined);
+}
+
+/** Halfway down the selection, for a keypad to keep to the other half of the page. */
+function selMiddleY(s: DraftSession): number {
+  const ink = selInk(s, s.sel);
+  const ys = [...ink.segs.flatMap(q => [q.a.y, q.b.y]), ...ink.circles.flatMap(c => [c.c.y - c.r, c.c.y + c.r])];
+  return ys.length ? (Math.min(...ys) + Math.max(...ys)) / 2 : 0;
+}
+
+/** Rotate's pivot, from its tap, while its keypad is up. */
+let rotatePivot: Point | null = null;
+
+/**
+ * Rotate's tap, the point to turn about (0.15.0): the keypad for the angle, over the locked view,
+ * on the half of the page away from the selection. Dashed lines and doors in the note can't turn:
+ * a hint instead.
+ */
+function openRotateCard(s: DraftSession, pivot: Point) {
+  const bar = store.get().draft;
+  if (!bar || !s.sel.length) {
+    return;
+  }
+  if (s.sel.some(k => k[0] === 'f')) {
+    const why = "Dashed lines and doors in the note can't turn yet";
+    if (DraftNative) {
+      DraftNative.hint(why, pivot.x, pivot.y);
+    }
+    log('draft.select.no', {kind: 'rotate', pivot, why});
+    return;
+  }
+  rotatePivot = pivot;
+  store.set({draft: {...bar, card: 'rotate', rotate: {top: selMiddleY(s) > BAR_TOP / 2}}});
+  log('draft.select.pivot', {pivot, sel: s.sel});
+}
+
+/**
+ * Rotate's Set: the selection turned the angle typed, anticlockwise or (`clockwise`) not, about the
+ * point tapped, as one Undo step (placeSelection). Returns why it can't, or null once it has turned
+ * and the card is closed. Rotate is then no longer armed; the selection stays on what turned.
+ */
+export async function setRotateAngle(entry: Entry, clockwise: boolean): Promise<string | null> {
+  const s = draft;
+  const pivot = rotatePivot;
+  const bar = store.get().draft;
+  if (!s || !pivot || !bar || !bar.rotate) {
+    return 'Draft is closed';
+  }
+  if (editing) {
+    return null;
+  }
+  if (!entry.rest) {
+    return 'Type an angle';
+  }
+  const v = Number(entry.rest);
+  if (!/^(\d+(\.\d*)?|\.\d+)$/.test(entry.rest) || !(v > 0)) {
+    return 'Type an angle above 0';
+  }
+  if (v >= 360) {
+    return 'Less than a whole turn';
+  }
+  const deg = clockwise ? -v : v;
+  editing = true;
+  let why: string | null = null;
+  try {
+    why = await placeSelection(s, turnAbout(pivot, deg), "Dashed lines and doors in the note can't turn yet");
+  } catch (err) {
+    log('draft.select.throw', errorText(err));
+    why = "Couldn't change the drawing";
+  } finally {
+    editing = false;
+  }
+  if (why) {
+    return why;
+  }
+  log('draft.select.turn', {pivot, deg, sel: s.sel});
+  closeDraftCard();
+  showSelection(s, null);
+  return null;
+}
+
+/** Mirror's toggle in the bar: a mirrored copy, or the selection flipped in place. */
+export function toggleMirrorFlip() {
+  const bar = store.get().draft;
+  if (!bar || bar.finalizing || bar.card) {
+    return;
+  }
+  store.set({draft: {...bar, flip: !bar.flip}});
+  log('draft.select.flip', {flip: !bar.flip});
 }
 
 /** Array's spacing, from its drag, while its keypad is up. */
@@ -2686,7 +2826,7 @@ function openArrayCard(s: DraftSession, e: any) {
   if (!bar || !olds || !s.sel.length || (!d.x && !d.y)) {
     return;
   }
-  if (!copyFits(olds, d)) {
+  if (!copyFits(olds, shiftBy(d))) {
     if (DraftNative) {
       DraftNative.hint("That won't fit on the page", to.x, to.y);
     }
@@ -2697,10 +2837,7 @@ function openArrayCard(s: DraftSession, e: any) {
   const length = labelText(Number(e.value) || pxToLength(Math.hypot(d.x, d.y), s.unit, s.scaleN, pxPerMm(s.width)), s.unit === 'mm' ? 'mm' : 'ftin');
   const deg = Math.round((Math.atan2(-d.y, d.x) * 180) / Math.PI + 360) % 360;
   const angle = deg % 45 ? deg : null;
-  const ink = selInk(s, s.sel);
-  const ys = [...ink.segs.flatMap(q => [q.a.y, q.b.y]), ...ink.circles.map(c => c.c.y)];
-  const middle = ys.length ? (Math.min(...ys) + Math.max(...ys)) / 2 : 0;
-  store.set({draft: {...bar, card: 'array', array: {spacing: length, angle, top: middle > BAR_TOP / 2}}});
+  store.set({draft: {...bar, card: 'array', array: {spacing: length, angle, top: selMiddleY(s) > BAR_TOP / 2}}});
   log('draft.select.spacing', {d, spacing: length, angle, sel: s.sel});
 }
 
@@ -2736,15 +2873,15 @@ export async function setArrayCount(entry: Entry): Promise<string | null> {
   if (!olds) {
     return "Couldn't change the drawing";
   }
-  const offsets = Array.from({length: n}, (_, i) => ({x: d.x * (i + 1), y: d.y * (i + 1)}));
-  const over = offsets.findIndex(o => !copyFits(olds, o));
+  const places = Array.from({length: n}, (_, i) => shiftBy({x: d.x * (i + 1), y: d.y * (i + 1)}));
+  const over = places.findIndex(q => !copyFits(olds, q));
   if (over >= 0) {
     return over ? `Only ${over} fit on the page` : "That won't fit on the page";
   }
   editing = true;
   let why: string | null = null;
   try {
-    why = await copySelection(s, offsets, 'array');
+    why = await copySelection(s, places, 'array');
   } catch (err) {
     log('draft.select.throw', errorText(err));
     why = "Couldn't change the drawing";

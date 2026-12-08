@@ -33,10 +33,13 @@ export type DraftLabel = {id: number; text: string; left: number; top: number; r
 
 /**
  * The card over Draft's view: its settings card (0.12.0), 'start' when it opened by itself, on a
- * page with no scale note, or 'gear' from the toolbar's gear; 'dim', Dim's keypad (0.13.0); or
- * 'array', Array's count (0.14.1).
+ * page with no scale note, or 'gear' from the toolbar's gear; 'dim', Dim's keypad (0.13.0);
+ * 'array', Array's count (0.14.1); or 'rotate', Rotate's angle (0.15.0).
  */
-export type DraftCard = 'start' | 'gear' | 'dim' | 'array';
+export type DraftCard = 'start' | 'gear' | 'dim' | 'array' | 'rotate';
+
+/** Rotate's keypad: whether the card goes at the top, away from the selection. */
+export type RotateCard = {top: boolean};
 
 /**
  * Array's keypad: how far apart the copies go, as the drag read ("16in"), its angle in degrees
@@ -59,10 +62,11 @@ export type DimCard = {current: string; unit: Unit; what: 'line' | 'door' | 'pol
 export type ScaleLock = 'session' | 'page' | 'checking' | null;
 
 /**
- * What a drag with Select does to the selection (0.14.0): it moves, or a copy goes there, or
- * (0.14.1) it's the spacing for Array's copies.
+ * What a drag with Select does to the selection (0.14.0): it moves, or a copy goes there; (0.14.1)
+ * it's the spacing for Array's copies; (0.15.0) it's the line Mirror mirrors across. With 'rotate',
+ * a tap is the point to turn about.
  */
-export type SelectCommand = 'move' | 'copy' | 'array';
+export type SelectCommand = 'move' | 'copy' | 'array' | 'mirror' | 'rotate';
 
 /**
  * Select's selection, for the bar and Draft's view: how many things, their lines (x0, y0, x1, y1 in
@@ -103,6 +107,10 @@ export type DraftState = {
   dim: DimCard | null;
   /** Array's keypad, while card is 'array'. */
   array: ArrayCard | null;
+  /** Rotate's keypad, while card is 'rotate'. */
+  rotate: RotateCard | null;
+  /** Mirror flips the selection in place, rather than making a mirrored copy (the bar's toggle). */
+  flip: boolean;
   /** The page had a scale note when Draft opened. */
   noted: boolean;
   scaleLock: ScaleLock;
